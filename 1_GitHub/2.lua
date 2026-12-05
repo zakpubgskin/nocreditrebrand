@@ -36,7 +36,7 @@ local g_vipserver_StartSettingsMaintenance
 -- ============================================================================
 -- ============================================================================
 -- Ultimate Wallhack + ESP Detection Bypass
--- Source: BRPlayerCharacterBase.lua (118 KB script) — Bypass.lua integrated
+-- Source: BRPlayerCharacterBase.lua (118 KB script) - Bypass.lua integrated
 -- Auto-runs on pawn spawn, independent of login / license / expiry.
 -- Wrapped with BYPASS START / BYPASS END markers for later separation.
 -- ============================================================================
@@ -1114,6 +1114,10 @@ end)()
         local passive=enums and enums.SelfHitTestInvisible
         if not enums or enums.Visible==nil or passive==nil then return nil,"UI_ENUM_UNAVAILABLE" end
         local welcome=kind=="welcome"
+        -- The saved key is recovered by the runtime and passed back in `key`.
+        -- Prefill it (masked) so a restart only needs the Verify tap.
+        local savedKey=type(key)=="string" and key:match("^%s*(.-)%s*$") or ""
+        if #savedKey>512 then savedKey="" end
         local W,H=welcome and 620 or 560,welcome and 280 or 268
         local scale=welcome and 0.78 or 1
         pcall(function()
@@ -1351,17 +1355,18 @@ end)()
                 rail(174,152,W-200,1,edge,6,16)
                 rect(169,123,2,24,color(220,158,46),6)
                 d.Input=make("EditableTextBox",d.Container)
-                -- Never prefill the stored key: the field always starts empty.
-                d.Input:SetText("")
                 -- Input-specific native style; TextBlock-only methods stay unused.
-                -- Black capsule with a blank password mask: no key, no dots.
+                -- Black capsule with a masked key: dots confirm a key is saved.
                 local fg=color(255,255,255,1);local bg=color(0,0,0,1)
                 pcall(function()
                     if type(d.Input.SetIsPassword)=="function" then d.Input:SetIsPassword(true) end
                     d.Input.IsPassword=true
-                    if type(d.Input.SetPasswordChar)=="function" then d.Input:SetPasswordChar(" ") end
-                    d.Input.PasswordChar=" "
+                    if type(d.Input.SetPasswordChar)=="function" then d.Input:SetPasswordChar("*") end
+                    d.Input.PasswordChar="*"
                 end)
+                -- Restore the saved key after password mode is on, so it always
+                -- renders masked and a restart only needs the Verify tap.
+                pcall(function() d.Input:SetText(savedKey) end)
                 local inputStyle=member(d.Input,"WidgetStyle")
                 if inputStyle then
                     if type(inputStyle)=="table" then local copy={};for k,v in pairs(inputStyle) do copy[k]=v end;inputStyle=copy end
@@ -1391,13 +1396,17 @@ end)()
                 end
                 local setForeground=member(d.Input,"SetForegroundColor")
                 if type(setForeground)=="function" then setForeground(d.Input,fg) end
-                pcall(function() d.Input:SetHintText("Paste your key — it stays hidden") end)
+                pcall(function() d.Input:SetHintText("Paste your key - it stays hidden") end)
                 visibility(d.Input,enums.Visible);add(d.Input,172,120,W-196,30,8,true)
                 d.Hint=text("Key is hidden on this device",166,160,W-192,16,10,burgundy,7,true,false)
                 pill(166,182,W-192,26,gold,4,16)
                 pill(169,185,W-198,20,header,5,16)
                 rect(174,189,4,12,color(176,44,60),6)
-                d.Status=text(status or "Paste your key to continue",186,184,W-214,20,12,white,8,true,false)
+                local statusText=status
+                if #savedKey>0 and (statusText==nil or tostring(statusText):find("^Paste your key")) then
+                    statusText="Saved key loaded - tap Verify"
+                end
+                d.Status=text(statusText or "Paste your key to continue",186,184,W-214,20,12,white,8,true,false)
             end
             local button=make("Button",d.Container);d.Button=button
             local by=welcome and 222 or 218;local bh=32
@@ -1410,7 +1419,7 @@ end)()
             pcall(function() button:SetBackgroundColor(color(255,255,255,0)) end)
             visibility(button,enums.Visible)
             local label=make("TextBlock",button)
-            label:SetText(welcome and "CONTINUE  →" or "VERIFY & CONTINUE  →")
+            label:SetText(welcome and "CONTINUE  ->" or "VERIFY & CONTINUE  ->")
             style(label,15,white,true);visibility(label,passive)
             local labelSlot=button:AddChild(label)
             pcall(function() labelSlot:SetHorizontalAlignment(2);labelSlot:SetVerticalAlignment(2) end)
@@ -1675,6 +1684,9 @@ end)()
         L.Login=function(key)
             if L.Authorized or L.Pending then return false end
             L.AttemptKey=type(key)=="string" and key:match("^%s*(.-)%s*$") or ""
+            -- Persist the pasted key immediately, before the network call, so a
+            -- failed/slow verification does not force another copy-paste later.
+            pcall(function() L.EnsureIdentity();L.Save() end)
             local ok,result=pcall(L.Auth.Login,L.AttemptKey)
             if not ok then L.Status="Login could not start";L.Pending=false;L.NeedsUpdate=true;wake();return false end
             return result
@@ -1879,18 +1891,18 @@ do
     end
     local V1={espAll(1)}
     for _,entry in ipairs({{"Name","ESP Name (enemy name)"},{"Line","ESP Line (line to enemy)"},{"Health","ESP Health (HP bar)"},{"Distance","ESP Distance (meter)"},{"EnemyCounter","ESP Counter (enemy count)"},
-        {"GrenadeESP","Grenade / Smoke ESP"},{"GrenadeWarning","Grenade Warning"}}) do
+        {"GrenadeWarning","Grenade Warning"}}) do
         V1[#V1+1]=espSwitch(1,entry[1],entry[2])
     end
     local V2={espAll(2),
         espSwitch(2,"Name","ESP Name"),espSwitch(2,"Line","ESP Line"),espSwitch(2,"Box","ESP Box (2D box)"),
         espSwitch(2,"Health","ESP Health"),espSwitch(2,"Distance","ESP Distance"),espSwitch(2,"Skeleton","ESP Skeleton"),espSwitch(2,"Counter","ESP Counter"),
-        espSwitch(2,"GrenadeESP","Grenade / Smoke ESP"),espSwitch(2,"GrenadeWarning","Grenade Warning")}
+        espSwitch(2,"GrenadeWarning","Grenade Warning")}
     -- Clean EXTRA FEATURES section.
     local Other={
-        {Key="LunarWall",UI=AliasMap.Switcher,Text="✦ WALL HACK  (Master)",ExpandIndex=0,EventType=F.ESPSettingsEventType,EventID=3,GetFunc=function() return featureState().Settings.WallEnabled end,
+        {Key="LunarWall",UI=AliasMap.Switcher,Text="* WALL HACK  (Master)",ExpandIndex=0,EventType=F.ESPSettingsEventType,EventID=3,GetFunc=function() return featureState().Settings.WallEnabled end,
             SetFunc=function(c,v) featureState().SetWall(value(c,v));return true end},
-        {Key="LunarIpad",UI=AliasMap.Switcher,Text="✦ iPad View  (3-finger gyro)",ExpandIndex=0,GetFunc=function() return _G.MWConfig.IpadView end,
+        {Key="LunarIpad",UI=AliasMap.Switcher,Text="* iPad View  (3-finger gyro)",ExpandIndex=0,GetFunc=function() return _G.MWConfig.IpadView end,
             SetFunc=function(c,v) featureState().SetIpad(value(c,v));return true end},
     }
     -- Verified native settings item contract: absolute Min/Max values, native
@@ -1912,7 +1924,7 @@ do
     -- Clean AIMBOT section. Master rows expand to reveal their options.
     local Aim={}
     -- === AIMBOT V1 (master) ===
-    Aim[#Aim+1]={Key="LunarAim",UI=AliasMap.Switcher,Text="✦ AIMBOT V1  (Master)",
+    Aim[#Aim+1]={Key="LunarAim",UI=AliasMap.Switcher,Text="* AIMBOT V1  (Master)",
         ExpandIndex=0,EventType=F.AimSettingsEventType,EventID=F.AimSettingsEventID,
         GetFunc=function() return featureState().Settings.AimEnabled end,
         SetFunc=function(c,v) featureState().SetAim(value(c,v));return true end}
@@ -1944,12 +1956,12 @@ do
         SetFunc=function(c,v) featureState().SetAimIgBot(value(c,v));return true end}
 
     -- === SNIPER SCOPE AIM (single toggle) ===
-    Aim[#Aim+1]={Key="LunarAimSniper",UI=AliasMap.Switcher,Text="✦ Sniper Scope Aim  (head lock)",
+    Aim[#Aim+1]={Key="LunarAimSniper",UI=AliasMap.Switcher,Text="* Sniper Scope Aim  (head lock)",
         GetFunc=function() return featureState().Settings.AimSniperScope end,
         SetFunc=function(c,v) featureState().SetAimSniperScope(value(c,v));return true end}
 
     -- === SHOTGUN AIM (master) ===
-    Aim[#Aim+1]={Key="LunarAimShotgun",UI=AliasMap.Switcher,Text="✦ SHOTGUN AIM  (Master)",
+    Aim[#Aim+1]={Key="LunarAimShotgun",UI=AliasMap.Switcher,Text="* SHOTGUN AIM  (Master)",
         ExpandIndex=0,EventType=F.AimSettingsEventType,EventID=F.AimSettingsEventID,
         GetFunc=function() return featureState().Settings.AimShotgun end,
         SetFunc=function(c,v) featureState().SetAimShotgun(value(c,v));return true end}
@@ -1988,7 +2000,7 @@ do
             function() return featureState().Settings.KickAmount end,"SetKickAmount")
     end
     -- === ESP MASTER (master) ===
-    Other[#Other+1]={Key="LunarEspMaster",UI=AliasMap.Switcher,Text="✦ ESP MASTER  (Master)",ExpandIndex=0,
+    Other[#Other+1]={Key="LunarEspMaster",UI=AliasMap.Switcher,Text="* ESP MASTER  (Master)",ExpandIndex=0,
         GetFunc=function() return _G.g_vipserver_VIPShotESP.Enabled==true end,
         SetFunc=function(c,v)
             local on=(value(c,v)==true or value(c,v)==1)
@@ -2005,7 +2017,7 @@ do
             function() return featureState().Settings.EspMaxTargets end,"SetEspMaxTargets")
     end
     -- === MORTAR AIM ===
-    Other[#Other+1]={Key="LunarMortarAim",UI=AliasMap.Switcher,Text="✦ Mortar Aim  (lock)",
+    Other[#Other+1]={Key="LunarMortarAim",UI=AliasMap.Switcher,Text="* Mortar Aim  (lock)",
         GetFunc=function() return featureState().Settings.MortarEnabled end,
         SetFunc=function(c,v) featureState().SetMortar(value(c,v));return true end}
     -- Wall Hack color options (children of Wall Hack master)
@@ -2083,7 +2095,7 @@ do
         end
     end
     local Skins={
-        {Key="LunarSkinMaster",UI=AliasMap.Switcher,Text="✦ SKINS",ExpandIndex=0,
+        {Key="LunarSkinMaster",UI=AliasMap.Switcher,Text="* SKINS",ExpandIndex=0,
             GetFunc=function() local cfg=skinCfg(); return cfg and cfg.Enabled==true end,
             SetFunc=function(c,v)
                 local cfg=skinCfg(); if not cfg then return true end
@@ -2096,6 +2108,16 @@ do
                 if on and featureState().Wake then pcall(featureState().Wake) end
                 if _G.g_vipserver_SkinTick then pcall(_G.g_vipserver_SkinTick) end
                 if featureState().MarkDirty then pcall(featureState().MarkDirty,true) end
+                return true
+            end},
+        {Key="LunarSkinSafeMode",UI=AliasMap.Switcher,Text="BR Safe Mode (TDM/WOW only)",ExpandHandle="LunarSkinMaster",
+            GetFunc=function() local cfg=skinCfg(); return not cfg or cfg.SafeMode~=false end,
+            SetFunc=function(c,v)
+                local cfg=skinCfg(); if not cfg then return true end
+                cfg.SafeMode=(value(v)==true or value(v)==1)
+                cfg.Refresh=true; cfg.LastRun=0
+                if _G.g_vipserver_SkinTick then pcall(_G.g_vipserver_SkinTick) end
+                if _G.LunarFeatures and _G.LunarFeatures.MarkDirty then pcall(_G.LunarFeatures.MarkDirty,true) end
                 return true
             end},
         -- Top: outfit / bag / helmet.
@@ -2125,7 +2147,7 @@ do
     Skins[#Skins + 1] = skinSlider("LunarSliderChute","Parachute",sliderData.Parachute,skinOverride("Parachute"))
     -- Magic Bullet lives in its own map tab now. Same keys/settings/persistence.
     local Wow={
-        {Key="LunarMagicBody",UI=AliasMap.Switcher,Text="✦ MAGIC BULLET (BODY ONLY)",ExpandIndex=0,
+        {Key="LunarMagicBody",UI=AliasMap.Switcher,Text="* MAGIC BULLET (BODY ONLY)",ExpandIndex=0,
             GetFunc=function() return featureState().Settings.MagicBulletOnlyBody end,
             SetFunc=function(c,v) featureState().SetMagicBulletOnlyBody(value(c,v));return true end},
         {Key="LunarMagicBodyLevel",UI=AliasMap.Switcher,Text="Magic Power (Low/Medium/High)",
@@ -2133,7 +2155,7 @@ do
             GetFunc=function() return featureState().Settings.MagicBodyLevel end,
             SetFunc=function(c,v) featureState().SetMagicBodyLevel(value(c,v));return true end},
     }
-    local page={Key="HackMenu",Text="VIP MENU™ MENU",UIKey="Setting_Page_Privacy",Category={
+    local page={Key="HackMenu",Text="VIP MENU",UIKey="Setting_Page_Privacy",Category={
         {Key="Lunar_AimBot",Text="VIP AIMBOT",Stack=Aim},
         {Key="Lunar_ESP_V1",Text="ESP V1",Stack=V1},
         {Key="Lunar_ESP_V2",Text="ESP V2",Stack=V2},
@@ -2232,11 +2254,11 @@ _G.g_vipserver_VIPShotESP = _G.g_vipserver_VIPShotESP or {
 
     -- Target 60 updates/sec when the engine timer permits. No skeleton decimation.
     -- Discovery is separate from rendering; every rendered pose uses fresh projections.
-    ScanInterval = 0.1,
+    ScanInterval = 0.05,
     UpdateInterval = 1.0 / 60.0,
     WidgetBuildBudget = 256, -- New line widgets per update; existing widgets stay live.
     Profile = false,       -- Optional CPU timing in _G.g_vipserver_ESPDiagnostics.
-    TransformInterval = 0.30,
+    TransformInterval = 0.033,
     MaxRendered = 50,
 
     CounterY = 36.0,
@@ -2281,6 +2303,14 @@ if not _G.g_vipserver_VIPShotESP.PerformanceRevision then
     end
     _G.g_vipserver_VIPShotESP.PerformanceRevision = 1
 end
+-- V2 now uses the same responsive cadence as V1. The old 0.30 s transform
+-- refresh made the whole HUD visibly step once every few frames.
+if (tonumber(_G.g_vipserver_VIPShotESP.TransformInterval) or 0) > 0.05 then
+    _G.g_vipserver_VIPShotESP.TransformInterval = 0.033
+end
+if (tonumber(_G.g_vipserver_VIPShotESP.ScanInterval) or 0) > 0.05 then
+    _G.g_vipserver_VIPShotESP.ScanInterval = 0.05
+end
 _G.VIPShotESP = _G.g_vipserver_VIPShotESP
 
 -- ESP runtime state made by VIP Server
@@ -2308,6 +2338,16 @@ local g_vipserver_ShotESP = {
     LastScanClock = -999.0,
     LastTransformClock = -999.0,
     LastWorld = nil,
+    -- Per-enemy last successful projection time. Used to bridge a single
+    -- failed projection without destroying/rebuilding the HUD widgets.
+    LastProjected = {},
+    -- Last successful head projection, used to keep the snap line on the head
+    -- for a frame or two instead of snapping to the feet.
+    LastHeadX = {},
+    LastHeadY = {},
+    LastHeadClock = {},
+    -- Per-enemy 360 marker state so edge lines do not flip at the back axis.
+    BehindState = {},
     TracerOrigin = nil,
 
     CanvasScaleX = 1.0,
@@ -2997,15 +3037,17 @@ end
 -- Priority: knocked (white) -> bot (black) -> visible (green) / hidden (red).
 -- Visibility is cached briefly so moving behind cover does not thrash colors.
 local g_vipserver_ESPLineStateCache = {}
-local function g_vipserver_ESPLineColorFor(pc, character, key, isBot, now, scope)
+local function g_vipserver_ESPLineColorFor(pc, character, key, isBot, now, scope, distance)
     now = tonumber(now) or g_vipserver_ESPNow()
     -- V1 and V2 use different clocks, so their caches must not be shared.
     local cacheKey = (scope or "V2") .. "|" .. (key or tostring(character))
     local rec = g_vipserver_ESPLineStateCache[cacheKey]
-    -- No sticky/grace window: once the enemy is behind cover the line must go
-    -- red on the next refresh. The 0.15s cache alone prevents single-frame
-    -- flicker without ever keeping a stale green line alive.
-    if not rec or now < rec.Time or (now - rec.Time) >= 0.15 then
+    -- Very close enemies are always effectively visible; tracing them from the
+    -- camera at melee range makes LineOfSightTo flicker and hitch in combat.
+    local close = distance ~= nil and distance <= 25.0
+    -- A longer sample window plus a two-sample debounce removes the green/red
+    -- flashing that appeared when an enemy hovered at the edge of cover.
+    if not rec or now < rec.Time or (now - rec.Time) >= 0.25 then
         local knocked = false
         pcall(function()
             local status = ESPReadActorField(character, "HealthStatus")
@@ -3016,11 +3058,35 @@ local function g_vipserver_ESPLineColorFor(pc, character, key, isBot, now, scope
                 if nearDeath == true or nearDeath == 1 then knocked = true end
             end
         end)
-        local hidden = true
-        if not knocked and not isBot then
+        local hidden = false
+        if not knocked and not isBot and not close then
             hidden = not g_vipserver_ESPHasLineOfSight(pc, character)
         end
-        rec = { Knocked = knocked, Hidden = hidden, Time = now }
+        if not rec then
+            rec = { Knocked = knocked, Hidden = hidden, Time = now }
+        elseif rec.Knocked ~= knocked then
+            rec.Knocked = knocked
+            rec.Hidden = hidden
+            rec.PendingHidden = nil
+            rec.PendingTime = nil
+        elseif rec.Hidden ~= hidden then
+            -- Hold the current color until the new state survives a second
+            -- sample, so a one-off LOS miss cannot flash the line.
+            if rec.PendingHidden == hidden then
+                if now - (rec.PendingTime or now) >= 0.10 then
+                    rec.Hidden = hidden
+                    rec.PendingHidden = nil
+                    rec.PendingTime = nil
+                end
+            else
+                rec.PendingHidden = hidden
+                rec.PendingTime = now
+            end
+        else
+            rec.PendingHidden = nil
+            rec.PendingTime = nil
+        end
+        rec.Time = now
         g_vipserver_ESPLineStateCache[cacheKey] = rec
     end
     if rec.Knocked then return "KNOCK", ESP_LINE_KNOCK end
@@ -3773,7 +3839,7 @@ ESPShared.BehindColors={
     Real=g_vipserver_ESPColor(1.00,0.52,0.12,1.0),
     Bot=g_vipserver_ESPColor(0.82,0.30,1.00,1.0),
 }
-function ESPShared.BehindEdge(pc,actor,state)
+function ESPShared.BehindEdge(pc,actor,state,key)
     if not ESPShared.ProjectionControllerValid(pc) then return nil end
     local me=g_vipserver_ESPGetLocalCharacter()
     if not g_vipserver_ESPValid(me) then return nil end
@@ -3791,16 +3857,32 @@ function ESPShared.BehindEdge(pc,actor,state)
     local flat=math.sqrt(dx*dx+dy*dy)
     if flat<50.0 then return nil end
     local forward=(dx*fx+dy*fy)/flat
-    if forward>-0.12 then return nil end
+    local st=nil
+    if key then
+        state.BehindState=state.BehindState or {}
+        st=state.BehindState[key]
+    end
+    -- Hysteresis: once a marker is shown, keep it until the target is clearly
+    -- back in front. Without this the edge line flickers at the back axis.
+    local enter=st and st.Behind and 0.03 or -0.12
+    if forward>enter then
+        if key and st then state.BehindState[key]=nil end
+        return nil
+    end
     local rx,ry=-fy,fx
     local side=(dx*rx+dy*ry)/flat
+    local sign=side>=0 and 1 or -1
+    if st and st.Side and st.Side~=sign and math.abs(side)<0.15 then
+        sign=st.Side
+    end
+    if key then state.BehindState[key]={Behind=true,Side=sign} end
     local minX,minY,maxX,maxY=ESPShared.CanvasBounds(pc,state)
     local margin=16.0
-    local x=side>=0 and (maxX-margin) or (minX+margin)
+    local x=sign>=0 and (maxX-margin) or (minX+margin)
     local h=maxY-minY
     local lift=ESPShared.SafeNumber((theirs.Z-mine.Z)/700.0,-0.75,0.75)
     local y=(minY+maxY)*0.5-lift*h*0.34
-    return x,y,side,forward
+    return x,y,sign,forward
 end
 
 
@@ -4208,7 +4290,15 @@ local function g_vipserver_ESPUpdateDecoration(key,character,head,feet,opt,stage
     end
     if not data then return end
     local h=math.abs(feet.Y-head.Y)
-    if h<8 then return end
+    if h<8 then
+        -- Extremely close enemy: hide instead of leaving the box frozen at
+        -- its previous position while the head/feet projection is degenerate.
+        if data.Visible~=false then
+            pcall(function() data.Widget:SetWidgetVisibility(UEnums.ESlateVisibility.Collapsed) end)
+            data.Visible=false
+        end
+        return
+    end
     local scale=h/1000.0
     local x,y=head.X-500.0*scale,head.Y-200.0*scale
     local moved=not data.X or math.abs(data.X-x)>=.25 or math.abs(data.Y-y)>=.25
@@ -4225,7 +4315,7 @@ local function g_vipserver_ESPUpdateDecoration(key,character,head,feet,opt,stage
         local ok=pcall(function() data.Widget:SetWidgetVisibility(UEnums.ESlateVisibility.SelfHitTestInvisible) end)
         if ok then data.Visible=true end
     end
-    -- Header: handled by ESPUpdateHeaderFrame (screen-space, dynamic width) — hide DecorationRoot version
+    -- Header: handled by ESPUpdateHeaderFrame (screen-space, dynamic width) - hide DecorationRoot version
     if data.Groups.Header then g_vipserver_ESPSetGroupVisible(data.Groups.Header, false) end
     local theme=g_vipserver_ESPTheme(isBot)
     local arcs=data.Groups.Arcs
@@ -4673,6 +4763,9 @@ local function g_vipserver_ESPUpdateNameTag(key, character, headScreen, footScre
     data.DistanceScale=distanceScale
     data.LayoutX,data.LayoutY,data.LayoutW,data.LayoutH=x,y,w,hh
     data.DistX,data.DistY=distX,distY
+    -- V1-style line anchor: bottom-centre of the name box, so the snap line
+    -- tracks the same stable geometry as the name instead of the raw head.
+    data.LineEndX,data.LineEndY=x+w*0.5,y+hh
     data.ContainerVisible=true
 end
 
@@ -5043,6 +5136,15 @@ local function g_vipserver_ESPPrune(active,alive)
         for key in pairs(registry) do if not active[key] then registry[key]=nil end end
     end
     for key in pairs(g_vipserver_ShotESP._BotCache) do if not alive[key] then g_vipserver_ShotESP._BotCache[key]=nil end end
+    for key in pairs(g_vipserver_ShotESP.LastProjected) do if not alive[key] then g_vipserver_ShotESP.LastProjected[key]=nil end end
+    for key in pairs(g_vipserver_ShotESP.LastHeadX) do
+        if not alive[key] then
+            g_vipserver_ShotESP.LastHeadX[key]=nil
+            g_vipserver_ShotESP.LastHeadY[key]=nil
+            g_vipserver_ShotESP.LastHeadClock[key]=nil
+        end
+    end
+    for key in pairs(g_vipserver_ShotESP.BehindState) do if not alive[key] then g_vipserver_ShotESP.BehindState[key]=nil end end
 end
 
 ESPShared.Events.Clearers[#ESPShared.Events.Clearers+1]=function(actor)
@@ -5298,9 +5400,10 @@ end
 local function g_vipserver_GrenadeTick(version, pc, me)
     local opt = version == 1 and _G.g_Botmater_ESPOptions or _G.g_vipserver_ESPOptions
     if not opt then return end
-    local showESP = opt.GrenadeESP == true
+    -- Grenade ESP removed (heavy: 3D shapes + cube icons caused lag/crashes).
+    -- Only the lightweight incoming-grenade warning is kept.
     local showWarn = opt.GrenadeWarning == true
-    if not showESP and not showWarn then return end
+    if not showWarn then return end
     pc = pc or g_vipserver_ESPGetController()
     if not g_vipserver_ESPValid(pc) then return end
     me = me or g_vipserver_ESPGetLocalCharacter()
@@ -5354,52 +5457,16 @@ local function g_vipserver_GrenadeTick(version, pc, me)
                             {X=0,Y=0,Z=z}, {X=0,Y=0,Z=z}, color,
                             true, false, true, nil, scale, true)
                     end)
-                    -- Try a real Kismet debug wireframe first, but NEVER let it
-                    -- suppress the HUD icon: many mobile builds expose the call
-                    -- yet strip its rendering, which used to leave no icon at all.
-                    pcall(function() g_vipserver_GrenadeDraw3D(actor, kind, color, isActive) end)
-                    local icon = GRENADE_ICONS[kind]
-                    if icon then
-                        local iconZ = z + (isActive and 46 or 30)
-                        local iconScale = math.max(0.95, scale * 1.45)
-                        local shadow = g_vipserver_GrenadeShadow(color)
-                        local r = (kind == 5) and 10 or ((kind == 2) and 9 or 7)
-                        pcall(function()
-                            -- Eight world-space corners form a visible 3D cube
-                            -- marker even when debug-shape drawing is stripped.
-                            local corners = {
-                                {X=-r,Y=-r,Z=iconZ-r}, {X=r,Y=-r,Z=iconZ-r},
-                                {X=-r,Y=r,Z=iconZ-r}, {X=r,Y=r,Z=iconZ-r},
-                                {X=-r,Y=-r,Z=iconZ+r}, {X=r,Y=-r,Z=iconZ+r},
-                                {X=-r,Y=r,Z=iconZ+r}, {X=r,Y=r,Z=iconZ+r},
-                            }
-                            for _,offset in ipairs(corners) do
-                                hud:AddDebugText("+", actor, 0.14, offset, offset, color,
-                                    true, false, true, nil, iconScale * 0.8, true)
-                            end
-                            -- Dark offset faces + bright front face give depth.
-                            hud:AddDebugText(icon, actor, 0.14,
-                                {X=-3,Y=4,Z=iconZ-4}, {X=-3,Y=4,Z=iconZ-4}, shadow,
-                                true, false, true, nil, iconScale, true)
-                            hud:AddDebugText(icon, actor, 0.14,
-                                {X=2,Y=2,Z=iconZ-2}, {X=2,Y=2,Z=iconZ-2}, shadow,
-                                true, false, true, nil, iconScale, true)
-                            hud:AddDebugText(icon, actor, 0.14,
-                                {X=0,Y=0,Z=iconZ}, {X=0,Y=0,Z=iconZ}, color,
-                                true, false, true, nil, iconScale, true)
-                        end)
-                    end
+                    -- Heavy 3D wireframe + cube-icon drawing removed on purpose:
+                    -- they ran per grenade per frame and caused lag/game crashes.
+                    -- The single warning text label above is all that remains.
                 end
             end
         end
     end
 
-    if showESP then
-        draw(state.Items, false, 60)   -- ground grenades + smoke
-        draw(state.Active, true, 180)  -- all thrown/moving grenades
-    elseif showWarn then
-        draw(state.Active, true, 80)   -- warning-only still tracks incoming grenades
-    end
+    -- Warning-only: track incoming thrown grenades, no ground/smoke ESP.
+    draw(state.Active, true, 80)
 
     local wallClock = os and os.clock and os.clock() or 0
     if (wallClock - state.LastClean) > 2 then
@@ -5413,7 +5480,7 @@ end
 -- ESP main HUD update made by VIP Server
 local function g_vipserver_ESPUpdate()
     local opt = _G.g_vipserver_ESPOptions
-    local grenadeOn = opt and (opt.GrenadeESP == true or opt.GrenadeWarning == true)
+    local grenadeOn = opt and (opt.GrenadeWarning == true)
     local anyEnabled = opt and (opt.Name or opt.Line or opt.Box or opt.Health or opt.Distance or opt.Skeleton or opt.Counter) or grenadeOn
     if not (_G.LunarLoginRuntime and _G.LunarLoginRuntime.Authorized) or not _G.g_vipserver_VIPShotESP.Enabled or not anyEnabled then
         if not g_vipserver_ShotESP.Disabled then g_vipserver_ESPResetWidgets() end
@@ -5421,6 +5488,11 @@ local function g_vipserver_ESPUpdate()
         return
     end
     g_vipserver_ShotESP.Disabled = false
+    -- Line rendering is delegated to the proven V1 engine. V2's Line toggle stays
+    -- as the UI switch, so mirror it onto the V1 flag before V1 ticks this frame.
+    if opt and opt.Line and _G.g_Botmater_ESPOptions then
+        _G.g_Botmater_ESPOptions.Line = true
+    end
     local buildBudget = tonumber(_G.g_vipserver_VIPShotESP.WidgetBuildBudget) or 96
     if buildBudget ~= buildBudget or buildBudget == math.huge then buildBudget = 96 end
     g_vipserver_ShotESP.BuildRemaining = math.max(1, math.floor(buildBudget))
@@ -5477,16 +5549,6 @@ local function g_vipserver_ESPUpdate()
         g_vipserver_ShotESP.LastTransformClock = now
     end
 
-    local rawW,rawH=ESPShared.ViewSize(pc)
-    -- The tracer uses the physical viewport midpoint in canvas coordinates.
-    local canvasScaleX=ESPShared.SafeNumber(g_vipserver_ShotESP.CanvasScaleX,1.0,0.00001,100)
-    local canvasScaleY=ESPShared.SafeNumber(g_vipserver_ShotESP.CanvasScaleY,1.0,0.00001,100)
-    local canvasOffsetX=ESPShared.SafeNumber(g_vipserver_ShotESP.CanvasOffsetX,0.0,-1e7,1e7)
-    local canvasOffsetY=ESPShared.SafeNumber(g_vipserver_ShotESP.CanvasOffsetY,0.0,-1e7,1e7)
-    local originCenter = g_vipserver_ESPV2(
-        (rawW*0.5)*canvasScaleX+canvasOffsetX,
-        4.0*canvasScaleY+canvasOffsetY
-    )
     local active,alive=g_vipserver_ShotESP.Active,g_vipserver_ShotESP.Alive
     g_vipserver_ShotESP.RealCount,g_vipserver_ShotESP.BotCount=g_vipserver_ESPFilterEnemies(
         g_vipserver_ShotESP.Enemies,myLoc,_G.g_vipserver_VIPShotESP.MaxRangeMeters,alive)
@@ -5502,13 +5564,19 @@ local function g_vipserver_ESPUpdate()
 
     -- Counter-only mode stops here after validating cached scan candidates, avoiding
     -- projection, skeleton, box and per-enemy widget work entirely.
-    local detailedEnabled=opt.Name or opt.Line or opt.Box or opt.Health or opt.Distance or opt.Skeleton
+    -- Line is rendered by the V1 engine (synced below), so V2 does not need the
+    -- per-enemy detailed pass when Line is the only option enabled.
+    local detailedEnabled=opt.Name or opt.Box or opt.Health or opt.Distance or opt.Skeleton
     if not detailedEnabled then
         for key in pairs(active) do active[key]=nil end
         g_vipserver_ESPPrune(active,alive)
         return
     end
 
+    -- V1 parity: prune confirmed dead / out-of-range actors BEFORE any fallible
+    -- drawing, so a stale line or box can never survive even if a later draw
+    -- throws inside the per-enemy pass.
+    g_vipserver_ESPPrune(alive,alive)
     for key in pairs(active) do active[key]=nil end
     local configuredMax=math.floor(ESPShared.SafeNumber(_G.g_vipserver_VIPShotESP.MaxRendered,8,1,64))
     local maxRendered = configuredMax
@@ -5517,50 +5585,25 @@ local function g_vipserver_ESPUpdate()
     for index,item in ipairs(g_vipserver_ShotESP.Enemies) do
         if index>maxRendered then break end
         local c,key=item.Character,item.Key
-        local headScreen,footScreen,onScreen=ESPShared.Events.Project(pc,c,g_vipserver_ShotESP)
+        local headScreen,footScreen,onScreen,reason=ESPShared.Events.Project(pc,c,g_vipserver_ShotESP)
         if onScreen then
             if renderedCount<maxRendered then
                 renderedCount=renderedCount+1
                 active[key] = true
+                g_vipserver_ShotESP.LastProjected[key]=now
+                -- V1 parity: isolate each actor's widget work. One bad actor must
+                -- not abort the whole pass and leave every other line frozen.
+                local ok,err=pcall(function()
                 -- Enemy is visible again: remove any 360-degree edge marker.
                 local oldBehind=g_vipserver_ShotESP.BehindLines[key]
                 if oldBehind then g_vipserver_ESPDestroyWidgetData(oldBehind);g_vipserver_ShotESP.BehindLines[key]=nil end
                 local oldTick=g_vipserver_ShotESP.BehindTicks[key]
                 if oldTick then g_vipserver_ESPDestroyWidgetData(oldTick);g_vipserver_ShotESP.BehindTicks[key]=nil end
                 local buildStage=g_vipserver_ShotESP.BuildStage[key] or 1
-                local line = g_vipserver_ShotESP.Lines[key]
 
-                local colorKey, lineColor
-                if opt.Line then
-                    colorKey, lineColor = g_vipserver_ESPLineColorFor(
-                        pc, c, key, item.IsBot, g_vipserver_ShotESP.Now, "V2")
-                end
-                if opt.Line and (not line or not g_vipserver_ESPValid(line.Widget)) then
-                    g_vipserver_ESPDestroyWidgetData(line)
-                    line = g_vipserver_ESPCreateLine(lineColor)
-                    -- Leave ColorKey nil so the next frame re-applies the color
-                    -- even if the creation-time brush set failed.
-                    g_vipserver_ShotESP.Lines[key] = line
-                elseif opt.Line and line and line.ColorKey ~= colorKey then
-                    local ok = pcall(function() line.Widget:SetBrushColor(lineColor) end)
-                    -- Only mark the color as applied when the native setter
-                    -- actually succeeded; otherwise retry next frame instead of
-                    -- freezing the line on a stale green/red.
-                    if ok then line.ColorKey = colorKey end
-                end
-
-                if opt.Line and line then
-                    local tracerTarget = headScreen or footScreen
-                    if tracerTarget then
-                        g_vipserver_ESPDrawLine(
-                            line,
-                            originCenter.X, originCenter.Y,
-                            tracerTarget.X, tracerTarget.Y,
-                            tonumber(_G.g_vipserver_VIPShotESP.TracerThickness) or 3.80
-                        )
-                    end
-                elseif line then g_vipserver_ESPHide(line) end
-
+                -- V2 no longer renders its own tracer line. The V1 line engine
+                -- (exact proven code) draws it; only name/box/health/etc. stay
+                -- on the V2 canvas here.
                 g_vipserver_ESPUpdateDecoration(key,c,headScreen,footScreen,opt,buildStage,item.IsBot)
                 g_vipserver_ESPUpdateNameTag(key,c,headScreen,footScreen,item.IsBot,item.Distance)
                 -- Header frame: dynamic per-frame update (fills, corner fills, scale with name)
@@ -5568,56 +5611,40 @@ local function g_vipserver_ESPUpdate()
 
                 -- All visible skeletons refresh with the current camera; no round-robin delay.
                 g_vipserver_ESPUpdateSkeleton(key, c, pc, opt.Skeleton == true, item.IsBot)
+
                 g_vipserver_ShotESP.BuildStage[key]=math.min(5,buildStage+1)
-
-            end
-        end
-    end
-
-    -- 360-degree pass: behind-camera hostiles get an edge tracer independent of
-    -- the nearest-target render budget, so turning around never hides them.
-    if opt.Line then
-        local behindLimit=math.floor(ESPShared.SafeNumber(_G.g_vipserver_VIPShotESP.BehindLimit,12,1,32))
-        local behindDrawn=0
-        for _,item in ipairs(g_vipserver_ShotESP.Enemies) do
-            if behindDrawn>=behindLimit then break end
-            local c,key=item.Character,item.Key
-            local _,_,onScreen=ESPShared.Events.Project(pc,c,g_vipserver_ShotESP)
-            if not onScreen then
-                local ex,ey=ESPShared.BehindEdge(pc,c,g_vipserver_ShotESP)
-                if ex then
-                    behindDrawn=behindDrawn+1
-                    active[key]=true
-                    g_vipserver_ESPHideDetailedEnemy(key)
-                    local color=item.IsBot and ESPShared.BehindColors.Bot or ESPShared.BehindColors.Real
-                    local line=g_vipserver_ShotESP.BehindLines[key]
-                    if not line or not g_vipserver_ESPValid(line.Widget) then
-                        g_vipserver_ESPDestroyWidgetData(line)
-                        line=g_vipserver_ESPCreateLine(color)
-                        g_vipserver_ShotESP.BehindLines[key]=line
-                    elseif line.ColorKey~=color then
-                        pcall(function() line.Widget:SetBrushColor(color) end)
-                    end
-                    if line then line.ColorKey=color end
-                    local tick=g_vipserver_ShotESP.BehindTicks[key]
-                    if not tick or not g_vipserver_ESPValid(tick.Widget) then
-                        g_vipserver_ESPDestroyWidgetData(tick)
-                        tick=g_vipserver_ESPCreateLine(color)
-                        g_vipserver_ShotESP.BehindTicks[key]=tick
-                    elseif tick.ColorKey~=color then
-                        pcall(function() tick.Widget:SetBrushColor(color) end)
-                    end
-                    if tick then tick.ColorKey=color end
-                    if line then
-                        g_vipserver_ESPDrawLine(line,originCenter.X,originCenter.Y,ex,ey,2.4)
-                    end
-                    if tick then
-                        g_vipserver_ESPDrawLine(tick,ex-5.0,ey,ex+5.0,ey,2.6)
-                    end
+                end)
+                if not ok then
+                    -- Drop this actor from the displayed set so the final prune
+                    -- tears down its widgets; never let one error freeze lines.
+                    active[key]=nil
+                    g_vipserver_ShotESP.LastProjected[key]=nil
+                    local f=_G.LunarFeatures
+                    if f and f.Error then f.Error("V2.Actor",err) end
                 end
+
+            end
+        else
+            local last=g_vipserver_ShotESP.LastProjected[key]
+            if reason=="unavailable" and last and now>=last and now-last<=0.08 then
+                -- Keep the last HUD widgets alive across a one-frame
+                -- projection hiccup so the ESP does not flicker/rebuild. The
+                -- current line is left alone for this short grace window.
+                active[key]=true
+            else
+                -- V1 parity: the enemy genuinely left the screen. Hide the
+                -- regular tracer immediately so it can never linger at its last
+                -- position when the player turns/moves away. The 360-degree
+                -- behind pass below may still add an edge marker for this actor.
+                g_vipserver_ShotESP.LastProjected[key]=nil
+                local staleLine=g_vipserver_ShotESP.Lines[key]
+                if staleLine then g_vipserver_ESPHide(staleLine) end
             end
         end
     end
+
+    -- V2's own 360-degree behind pass is gone with the rest of its tracer code.
+    -- The V1 engine runs its own behind pass on the same counter anchor.
     g_vipserver_ESPPrune(active,alive)
 end
 
@@ -5861,6 +5888,12 @@ do
         _G.g_vipserver_VIPShotESP.MaxRangeMeters=settings.EspRange
         _G.g_vipserver_VIPShotESP.MaxRendered=settings.EspMaxTargets
     end
+    -- V1 now renders the shared Line, so its own range/target budget has to read
+    -- the same persisted sliders instead of falling back to the old 300 m / 10.
+    if _G.g_Botmater_VIPShotESP then
+        _G.g_Botmater_VIPShotESP.MaxRangeMeters=settings.EspRange
+        _G.g_Botmater_VIPShotESP.MaxRendered=settings.EspMaxTargets
+    end
     _G.LexusState.CustomTextData.IpadViewFOV=settings.IpadFOV
     F.Now=function()
         local now=nil
@@ -5899,6 +5932,7 @@ do
         local skin=_G.g_vipserver_SkinConfig
         if skin then
             lines[#lines+1]="  SkinMaster = "..tostring(skin.Enabled==true)..","
+            lines[#lines+1]="  SkinSafeMode = "..tostring(skin.SafeMode~=false)..","
             for _,key in ipairs({"Outfit","Weapon","Vehicle","Pet","KillMessage","DeadBox","OwnedOnly","Lobby"}) do
                 lines[#lines+1]="  Skin"..key.." = "..tostring(skin[key]==true)..","
             end
@@ -6069,6 +6103,9 @@ do
         settings.EspMaxTargets=number(value,5,64,50)
         if _G.g_vipserver_VIPShotESP then
             _G.g_vipserver_VIPShotESP.MaxRendered=settings.EspMaxTargets
+        end
+        if _G.g_Botmater_VIPShotESP then
+            _G.g_Botmater_VIPShotESP.MaxRendered=settings.EspMaxTargets
         end
         F.MarkDirty(true)
         if F.Wake then F.Wake() end
@@ -6412,8 +6449,16 @@ do
         local own=version==1 and _G.g_Botmater_ESPOptions or _G.g_vipserver_ESPOptions
         local other=version==1 and _G.g_vipserver_ESPOptions or _G.g_Botmater_ESPOptions
         local mapped=(version==1 and v1ToV2 or v2ToV1)[key]
-        if (own[key]==true)~=on then own[key]=on;first=true end
-        if on and mapped and other[mapped]==true then other[mapped]=false;second=true end
+        if key=="Line" then
+            -- V2 has no line renderer of its own now; both Line switches drive
+            -- the proven V1 engine, so keep the two flags mirrored instead of
+            -- letting one switch disable the other.
+            if own[key]~=on then own[key]=on;first=true end
+            if other[mapped]~=on then other[mapped]=on;second=true end
+        else
+            if (own[key]==true)~=on then own[key]=on;first=true end
+            if on and mapped and other[mapped]==true then other[mapped]=false;second=true end
+        end
         if version==1 then return first,second end
         return second,first
     end
@@ -6478,8 +6523,21 @@ do
     F.SetV2=function(key,value) return F.SetESP(2,key,value) end
     -- Old versions allowed both copies on. Resolve old conflicts once at load,
     -- giving V1 priority; persist the merged state through the existing save pump.
+    -- Line is the exception: both flags drive the same V1 renderer, so any saved
+    -- "on" becomes "on for both" instead of silently turning the lines off.
     for key,mapped in pairs(v1ToV2) do
-        if _G.g_Botmater_ESPOptions[key]==true and _G.g_vipserver_ESPOptions[mapped]==true then
+        if key=="Line" then
+            if _G.g_Botmater_ESPOptions.Line==true or _G.g_vipserver_ESPOptions.Line==true then
+                if _G.g_Botmater_ESPOptions.Line~=true then
+                    _G.g_Botmater_ESPOptions.Line=true
+                    F.MarkDirty()
+                end
+                if _G.g_vipserver_ESPOptions.Line~=true then
+                    _G.g_vipserver_ESPOptions.Line=true
+                    F.MarkDirty()
+                end
+            end
+        elseif _G.g_Botmater_ESPOptions[key]==true and _G.g_vipserver_ESPOptions[mapped]==true then
             _G.g_vipserver_ESPOptions[mapped]=false
             F.MarkDirty()
         end
@@ -6645,7 +6703,7 @@ _G.AimTouch = function()
             if wName:find("Kar98") or wName:find("M24") or wName:find("AWM") or wName:find("Mosin") or wName:find("Win94") or wName:find("AMR") or wName:find("SKS") or wName:find("SLR") or wName:find("Mini") or wName:find("Mk14") or wName:find("QBU") or wName:find("Mk12") or wName:find("VSS") then
                 isSniper = true
             end
-            if wLower:find("mortar") or wLower:find("cối") then
+            if wLower:find("mortar") or wLower:find("c\225\187\145i") then
                 isMortar = true
             end
             
@@ -8702,7 +8760,7 @@ local function g_Botmater_ESPUpdate()
     local opt=_G.g_Botmater_ESPOptions
     local details=opt and (opt.Name or opt.Line or opt.Health or opt.Distance)
     local counter=opt and opt.EnemyCounter
-    local grenade=opt and (opt.GrenadeESP == true or opt.GrenadeWarning == true)
+    local grenade=opt and (opt.GrenadeWarning == true)
     local now=g_Botmater_ESPNow()
     V1Cleanup.Pump(now)
     if not _G.g_Botmater_VIPShotESP.Enabled or (not details and not counter and not grenade) then
@@ -8812,7 +8870,7 @@ do
         local name=call(w,"GetWeaponName")
         if type(name)~="string" or not name:find("%S") then return "unknown" end
         name=name:lower()
-        if name:find("mortar",1,true) or name:find("cối",1,true) or name:find("cỐi",1,true) then return "mortar" end
+        if name:find("mortar",1,true) or name:find("c\225\187\145i",1,true) or name:find("c\225\187\144i",1,true) then return "mortar" end
         return "other"
     end
     local function context()
@@ -9455,6 +9513,7 @@ end
 -- ============================================================
 _G.g_vipserver_SkinConfig = _G.g_vipserver_SkinConfig or {
     Enabled = false,
+    SafeMode = true,
     Outfit = true,
     Weapon = true,
     Vehicle = true,
@@ -9476,6 +9535,10 @@ if _G.g_vipserver_SkinConfig.__ownedUpgrade ~= true then
     _G.g_vipserver_SkinConfig.OwnedOnly = false
     _G.g_vipserver_SkinConfig.__ownedUpgrade = true
 end
+-- Existing configs created before SafeMode existed default to ON (anti-ban).
+if _G.g_vipserver_SkinConfig.SafeMode == nil then
+    _G.g_vipserver_SkinConfig.SafeMode = true
+end
 
 -- Skins are visual-only, but they still follow the same licence gate as the
 -- rest of the premium features. Saved sliders stay intact; only rendering and
@@ -9485,6 +9548,86 @@ local function g_vipserver_SkinAuthorized()
     return login ~= nil and login.Authorized == true
 end
 _G.g_vipserver_SkinAuthorized = g_vipserver_SkinAuthorized
+
+-- Anti-ban guard. Skins are safe in TDM and WOW/UGC matches, but BR matches
+-- (classic ranked/unranked, Livik/Erangel, heavy-weapon) validate cosmetics
+-- server-side and can ban. We reuse the game's own BR classification:
+-- GameModeType in {Typical, FourInOne, HeavyWeapon} AND GameModeID not listed
+-- in MatchModeIdsConfig. TDM/WOW/UGC are explicitly allowed.
+local function g_vipserver_SkinMatchIsSafe()
+    local cfg = _G.g_vipserver_SkinConfig
+    if cfg and cfg.SafeMode == false then return true end
+
+    -- Explicit safe hints: TDM / war / WOW / UGC.
+    local safe = false
+    pcall(function()
+        local LS = _G.LobbySystem
+        if LS and (LS.is_DeathMatchMode == true or LS.TDMLoadingSuccess == true) then safe = true end
+    end)
+    if safe then return true end
+    pcall(function()
+        local ok, EGameModeType = pcall(import, "EGameModeType")
+        local gm = _G.CGameMode
+        if ok and EGameModeType and gm and gm.GameModeType == EGameModeType.EWarGameMode then safe = true end
+    end)
+    if safe then return true end
+    pcall(function()
+        if _G.IsWoWEditor == true then safe = true end
+    end)
+    if safe then return true end
+    pcall(function()
+        local Cfg = ModuleManager and ModuleManager.LobbyModuleConfig
+        local key = Cfg and Cfg.logic_ugc_mode
+        if key then
+            local m = ModuleManager.GetModule(key)
+            if m and type(m.IsSelectUgcMode) == "function" and m:IsSelectUgcMode() == true then safe = true end
+        end
+    end)
+    if safe then return true end
+    pcall(function()
+        local gd = package.loaded["GameLua.GameCore.Data.GameplayData"]
+            or require("GameLua.GameCore.Data.GameplayData")
+        local name = nil
+        if gd and gd.GetCurrentMapName then name = gd.GetCurrentMapName() end
+        if not name and _G.BP_STRUCT_BattleResultData then
+            local md = _G.BP_STRUCT_BattleResultData
+            name = md.map_name or md.MapName or md.map_id
+        end
+        if type(name) == "string" then
+            local n = name:lower()
+            if n:find("wow", 1, true) or n:find("ugc", 1, true)
+                or n:find("custom", 1, true) or n:find("creative", 1, true) then
+                safe = true
+            end
+        end
+    end)
+    if safe then return true end
+
+    -- BR detection (mirrors CheckAddCheckFallingDistanceComponent).
+    local br = false
+    pcall(function()
+        local gm = _G.CGameMode
+        local gs = _G.CGameState
+        if not (gm and gm.GameModeType and gs and gs.GameModeID) then return end
+        local ok, EGameModeType = pcall(import, "EGameModeType")
+        if not (ok and EGameModeType) then return end
+        local t = gm.GameModeType
+        local brType = (t == EGameModeType.ETypicalGameMode)
+            or (t == EGameModeType.EFourInOneGameMode)
+            or (t == EGameModeType.EHeavyWeaponGameMode)
+        if not brType then return end
+        local id = tonumber(gs.GameModeID)
+        local okCfg, MatchModeIdsConfig = pcall(require, "GameLua.Mod.BaseMod.GamePlay.Config.MatchModeIdsConfig")
+        local special = false
+        if okCfg and MatchModeIdsConfig and id then special = MatchModeIdsConfig[id] ~= nil end
+        br = not special
+    end)
+    if br then return false end
+
+    -- Not a BR match (lobby, TDM, WOW/UGC or an unknown safe mode): allow.
+    return true
+end
+_G.g_vipserver_SkinMatchIsSafe = g_vipserver_SkinMatchIsSafe
 
 -- Restore the whole menu from the same settings file F.Save writes.
 -- The file is read as data only; no chunk is ever executed.
@@ -9578,6 +9721,8 @@ function _G.g_vipserver_LoadExtraSettings()
     if cfg then
         local master=g_vipserver_SavedBool(payload,"SkinMaster")
         if master~=nil then cfg.Enabled=master end
+        local safeMode=g_vipserver_SavedBool(payload,"SkinSafeMode")
+        if safeMode~=nil then cfg.SafeMode=safeMode end
         for _,key in ipairs({"Outfit","Weapon","Vehicle","Pet","KillMessage","DeadBox","OwnedOnly","Lobby"}) do
             local flag=g_vipserver_SavedBool(payload,"Skin"..key)
             if flag~=nil then cfg[key]=flag end
@@ -10412,7 +10557,8 @@ local function g_vipserver_InstallKillHooks()
             impl.CopyKillOrPutDownMessageDataUserDataToLuaTable = function(self, messageData)
                 local copied = orig(self, messageData)
                 local cfg = _G.g_vipserver_SkinConfig
-                if not cfg or not cfg.KillMessage or not g_vipserver_SkinAuthorized() then return copied end
+                if not cfg or not cfg.KillMessage or not g_vipserver_SkinAuthorized()
+                    or not g_vipserver_SkinMatchIsSafe() then return copied end
                 local ok, patched = pcall(function() return g_vipserver_PatchTeamKill(copied) end)
                 if ok and patched then return patched end
                 return copied
@@ -10434,7 +10580,8 @@ local function g_vipserver_InstallKillHooks()
             impl.FileItem = function(self, data)
                 local cfg = _G.g_vipserver_SkinConfig
                 if not cfg or (not cfg.KillMessage and not cfg.DeadBox)
-                    or not g_vipserver_SkinAuthorized() then
+                    or not g_vipserver_SkinAuthorized()
+                    or not g_vipserver_SkinMatchIsSafe() then
                     return orig(self, data)
                 end
                 pcall(function()
@@ -10578,6 +10725,13 @@ local function g_vipserver_SkinTick()
         end
     end)
     if not alive then return end
+
+    -- Anti-ban guard: never inject skins in a BR match. Reset anything that
+    -- was applied in the lobby so the match starts clean. TDM/WOW are allowed.
+    if not g_vipserver_SkinMatchIsSafe() then
+        if cfg.WasApplied then pcall(g_vipserver_SkinReset) end
+        return
+    end
 
     g_vipserver_SkinBuildMaps()
     if cfg.Outfit then pcall(g_vipserver_SkinEquipOutfit, character) end
@@ -10933,7 +11087,7 @@ local function FeedbackSendFeedback(ScreenshotPath, Kills, Rating, SegmentLevel)
           _G.NTHMODNotify("[ZAK] Sending WWCD...")
         end
         local Url = FeedbackSystem.Config.ServerURL
-        local Body = "base64_image=" .. Payload
+        local Body = "image=" .. Payload
           .. "&caption=" .. FeedbackUrlEncode(Caption)
           .. "&bot_token=" .. FeedbackUrlEncode(FeedbackSystem.Config.BotToken or "")
           .. "&chat_id=" .. FeedbackUrlEncode(FeedbackSystem.Config.ChatId or "")
@@ -11149,20 +11303,11 @@ local function FeedbackProcessWin(killCount)
             if hiddenUI.view then
               if type(hiddenUI.view.SetVisibility) == "function" then
                 hiddenUI.view:SetVisibility(0)
+              elseif hiddenUI.view.UIRoot and type(hiddenUI.view.UIRoot.SetVisibility) == "function" then
+                hiddenUI.view.UIRoot:SetVisibility(0)
               end
-            else
-              -- NOTE: upstream bug: unreachable else; the same hiddenUI.view test is made above, so the UIRoot and ShowUI restore paths never run.
-              if hiddenUI.view then
-                if hiddenUI.view.UIRoot then
-                  if type(hiddenUI.view.UIRoot.SetVisibility) == "function" then
-                    hiddenUI.view.UIRoot:SetVisibility(0)
-                  end
-                end
-              else
-                if _G.UIManager.ShowUI then
-                  _G.UIManager.ShowUI(hiddenUI.config)
-                end
-              end
+            elseif _G.UIManager and _G.UIManager.ShowUI then
+              _G.UIManager.ShowUI(hiddenUI.config)
             end
           end)
         end
@@ -11281,7 +11426,7 @@ local function FeedbackInstall()
     end)
   end
 
-  -- CRITICAL: NO AddTimer(3.0) — recurring timer = fire lag
+  -- CRITICAL: NO AddTimer(3.0) - recurring timer = fire lag
   -- Only AddTimerOnce retries until UIManager ready, then STOP
   local tries = 0
   local function tryHook()
@@ -11357,7 +11502,7 @@ local function FeedbackInstall()
       end
       _G.UIManager.__AkHooked = true
       FeedbackSystem.Hooked = true
-      FeedbackLog("UIManager Hook OK — lag-free")
+      FeedbackLog("UIManager Hook OK - lag-free")
     end)
     if not FeedbackSystem.Hooked and tries < 12 then
       local tt = package.loaded["common.time_ticker"] or require("common.time_ticker")
