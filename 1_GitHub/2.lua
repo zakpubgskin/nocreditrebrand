@@ -1,14 +1,16 @@
--- Supplied hack feature implementation follows in its own scope.
+-- VIP Server (ZAKPUBGSKIN) - BGMI feature build
+-- All gameplay hooks are installed inside startBaselineHacks(); the
+-- original game export is returned unchanged at the end of the file.
 local function startBaselineHacks()
 local GameplayData=require("GameLua.GameCore.Data.GameplayData")
 local EPawnState=import("EPawnState")
 local UKismetSystemLibrary=import("KismetSystemLibrary")
 -- ============================================================
--- STEP 1: MWConfig initialization (SKIN FIX)
+-- STEP 1: MWConfig initialization
 -- ============================================================
 _G.MWConfig = _G.MWConfig or {
 
-    -- Other features (toggles ke liye)
+    -- Other feature toggles
     EspPlayer      = false,
     EspPlayerBox   = false,
     EspPlayerName  = false,
@@ -30,427 +32,7 @@ _G.MWConfig = _G.MWConfig or {
 }
 
 _G.g_vipserver=_G.g_vipserver or "VIP Server"
-local g_vipserver_credit=_G.g_vipserver
 local g_vipserver_StartSettingsMaintenance
--- BYPASS START
--- ============================================================================
--- ============================================================================
--- Ultimate Wallhack + ESP Detection Bypass
--- Source: BRPlayerCharacterBase.lua (118 KB script) - Bypass.lua integrated
--- Auto-runs on pawn spawn, independent of login / license / expiry.
--- Wrapped with BYPASS START / BYPASS END markers for later separation.
--- ============================================================================
-
-do -- V9.5 integration: scope helper locals below the Lua chunk limit.
-local function _BYPASS_InstallUltimateWallhackBypass()
-    if _G.__ULTIMATE_WH_BYPASS_LOADED then return end
-
-    local nop = function() end
-
-    local function isBypassActive()
-        return _G._WHA_BYPASS_ACTIVE == true
-    end
-
-    ---------- LAYER 1: PrimitiveSceneProxy override ----------
-    pcall(function()
-        local FPSP = import("PrimitiveSceneProxy")
-        if FPSP then
-            local origGetViewRelevance = FPSP.GetViewRelevance
-            FPSP.GetViewRelevance = function(self, View)
-                local VR = origGetViewRelevance(self, View)
-                if isBypassActive() and VR then
-                    VR.bRenderCustomDepth = false
-                    VR.bUsesSceneDepth = false
-                end
-                return VR
-            end
-            local origDepthPriority = FPSP.GetDepthPriorityGroup
-            FPSP.GetDepthPriorityGroup = function(self)
-                if not isBypassActive() then return origDepthPriority(self) end
-                return 0
-            end
-        end
-    end)
-
-    ---------- LAYER 4: RHI depth state interception ----------
-    pcall(function()
-        local FRHI = import("RHICommandList")
-        if FRHI and FRHI.SetDepthState then
-            local origSetDepth = FRHI.SetDepthState
-            FRHI.SetDepthState = function(self, State)
-                if isBypassActive() and type(State) == "table" and State.DepthEnable ~= nil then
-                    State.DepthEnable = true
-                end
-                return origSetDepth(self, State)
-            end
-        end
-    end)
-
-    ---------- LAYER 6: Material property queries ----------
-    pcall(function()
-        local UMat = import("Material")
-        local UMatInst = import("MaterialInstance")
-        local UMatDyn = import("MaterialInstanceDynamic")
-
-        if UMat then
-            UMat.__origDDT = UMat.GetDisableDepthTest
-            UMat.GetDisableDepthTest = function(self)
-                if not isBypassActive() then return UMat.__origDDT(self) end
-                return false
-            end
-            UMat.__origBM = UMat.GetBlendMode
-            UMat.GetBlendMode = function(self)
-                if not isBypassActive() then return UMat.__origBM(self) end
-                return 0
-            end
-            UMat.__origHash = UMat.GetMaterialHash
-            UMat.GetMaterialHash = function(self)
-                if not isBypassActive() then return UMat.__origHash(self) end
-                return "FAKE_HASH"
-            end
-            UMat.__origVM = UMat.VerifyMaterial
-            UMat.VerifyMaterial = function(self)
-                if not isBypassActive() then return UMat.__origVM(self) end
-                return true
-            end
-        end
-        if UMatInst then
-            UMatInst.__origDDT = UMatInst.GetDisableDepthTest
-            UMatInst.GetDisableDepthTest = function(self)
-                if not isBypassActive() then return UMatInst.__origDDT(self) end
-                return false
-            end
-            UMatInst.__origBM = UMatInst.GetBlendMode
-            UMatInst.GetBlendMode = function(self)
-                if not isBypassActive() then return UMatInst.__origBM(self) end
-                return 0
-            end
-            UMatInst.__origBM2 = UMatInst.GetBaseMaterial
-            UMatInst.GetBaseMaterial = function(self)
-                if not isBypassActive() then return UMatInst.__origBM2(self) end
-                return nil
-            end
-        end
-        if UMatDyn then
-            local oldGetVec = UMatDyn.K2_GetVectorParameterValue
-            UMatDyn.K2_GetVectorParameterValue = function(self, name)
-                if not isBypassActive() then return oldGetVec(self, name) end
-                local n = tostring(name or "")
-                if n:find("Color") or n:find("Emissive") or n:find("Tint") then
-                    return {R=255,G=255,B=255,A=255}
-                end
-                return oldGetVec(self, name)
-            end
-            local oldGetScal = UMatDyn.K2_GetScalarParameterValue
-            UMatDyn.K2_GetScalarParameterValue = function(self, name)
-                if not isBypassActive() then return oldGetScal(self, name) end
-                if tostring(name):find("Emissive") then return 0.0 end
-                return oldGetScal(self, name)
-            end
-        end
-    end)
-
-    ---------- LAYER 8: Kernel & memory spoof ----------
-    pcall(function()
-        local SubMgr = require("GameLua.GameCore.Module.Subsystem.SubsystemMgr")
-        if SubMgr then
-            local kc = SubMgr:Get("ClientKernelCheckSubsystem")
-            if kc and not kc.__akhooked then
-                local origIKC = kc.IsKernelClean
-                kc.IsKernelClean = function(self)
-                    if not isBypassActive() then return origIKC(self) end
-                    return true, { code = 0, message = "clean" }
-                end
-                local origGKV = kc.GetKernelVersion
-                kc.GetKernelVersion = function(self)
-                    if not isBypassActive() then return origGKV(self) end
-                    return "5.4.0-generic"
-                end
-                kc.__akhooked = true
-            end
-            local mg = SubMgr:Get("ClientMemoryGuardSubsystem")
-            if mg and not mg.__akhooked then
-                local origIMC = mg.IsMemoryClean
-                mg.IsMemoryClean = function(self)
-                    if not isBypassActive() then return origIMC(self) end
-                    return true, {code=0}
-                end
-                local origSR = mg.ScanResult
-                mg.ScanResult = function(self)
-                    if not isBypassActive() then return origSR(self) end
-                    return "clean"
-                end
-                mg.__akhooked = true
-            end
-        end
-    end)
-
-    ---------- LAYER 9: MARK SYSTEM SPOOF ----------
-    pcall(function()
-        local InGameMarkTools = require("GameLua.Mod.BaseMod.Common.InGameMarkTools")
-        local MarkMgr = InGameMarkTools and InGameMarkTools.ScreenMarkManager
-        if MarkMgr then
-            local ourMarkGroups = {1006, 9999}
-            if MarkMgr.GetAllActiveMarks then
-                local orig = MarkMgr.GetAllActiveMarks
-                MarkMgr.GetAllActiveMarks = function(self, ...)
-                    local marks = orig(self, ...)
-                    if not isBypassActive() or not marks or type(marks) ~= "table" then return marks end
-                    local filtered = {}
-                    for _, m in ipairs(marks) do
-                        if m.MarkGroupID and not table.contains(ourMarkGroups, m.MarkGroupID) then
-                            table.insert(filtered, m)
-                        end
-                    end
-                    return filtered
-                end
-            end
-            if MarkMgr.GetMarkCount then
-                local orig = MarkMgr.GetMarkCount
-                MarkMgr.GetMarkCount = function(self, ...)
-                    local count = orig(self, ...)
-                    if isBypassActive() then count = math.max(0, count - 2) end
-                    return count
-                end
-            end
-            if MarkMgr.GetMarksByGroup then
-                local orig = MarkMgr.GetMarksByGroup
-                MarkMgr.GetMarksByGroup = function(self, groupId)
-                    if isBypassActive() and (groupId == 1006 or groupId == 9999) then return {} end
-                    return orig(self, groupId)
-                end
-            end
-            if MarkMgr.OnAddMark then MarkMgr.OnAddMark = nop end
-            if MarkMgr.OnRemoveMark then MarkMgr.OnRemoveMark = nop end
-        end
-    end)
-
-    ---------- LAYER 10: REPLAY UI DETECTION KILL ----------
-    pcall(function()
-        if _G.Replay_IsEnemyFrameUIExisted then
-            local orig = _G.Replay_IsEnemyFrameUIExisted
-            _G.Replay_IsEnemyFrameUIExisted = function(...)
-                if isBypassActive() then return false end
-                return orig(...)
-            end
-        end
-        if _G.Replay_CreateEnemyFrameUI then
-            local orig = _G.Replay_CreateEnemyFrameUI
-            _G.Replay_CreateEnemyFrameUI = function(...)
-                if isBypassActive() then
-                    local backup = _G.ReportEnemyFrameUI or nop
-                    _G.ReportEnemyFrameUI = nop
-                    local res = orig(...)
-                    _G.ReportEnemyFrameUI = backup
-                    return res
-                end
-                return orig(...)
-            end
-        end
-    end)
-
-    ---------- LAYER 13: ESP-RELATED REPORT FUNCTIONS KILL ----------
-    pcall(function()
-        local espReports = {
-            "ReportESPBox","ReportESPHealth","ReportMiniMapESP","ReportEnemyFrameUI",
-            "ReportMarkCreated","ReportMarkDestroyed","MarkSuspiciousESP",
-            "OnScreenMarkAdd","OnScreenMarkRemove","ReportDistanceMarker",
-            "ReportWallhackESP","SendESPData","UploadESPInfo"
-        }
-        for _, fn in ipairs(espReports) do
-            if _G[fn] then _G[fn] = nop end
-            for _, mod in pairs(package.loaded) do
-                if type(mod) == "table" and mod[fn] and type(mod[fn]) == "function" then
-                    mod[fn] = nop
-                end
-            end
-        end
-    end)
-
-    -- Gameplay RPC and packet dispatch are left untouched.
-
-    _G.__ULTIMATE_WH_BYPASS_LOADED = true
-    print("[ok] Ultimate Wallhack + ESP Detection Bypass Installed")
-end
-
--- ========================================================================
--- WHABypass TABLE + DETECTION SUBSYSTEM SPOOF
--- ========================================================================
-local function _BYPASS_SetupWHABypassTable()
-    local bypass = {}
-    local function nop() end
-    local function returnTrue() return true end
-    local function returnFalse() return false end
-    local function safe_require(mod)
-        local ok, res = pcall(require, mod)
-        return ok and res or nil
-    end
-    local function tryImport(name)
-        local ok, lib = pcall(import, name)
-        return ok and lib or nil
-    end
-
-    local function blockScreenshots()
-        pcall(function()
-            local SS = tryImport("ScreenshotMaker") or tryImport("ScreenshotMTDer")
-            if SS then
-                SS.MakePicture = function() return "" end
-                SS.ReMakePicture = function() return "" end
-                SS.HasCaptured = returnTrue
-            end
-        end)
-    end
-
-    local function blockGameplayCallbacks()
-        if not _G.GameplayCallbacks then _G.GameplayCallbacks = {} end
-        local GC = _G.GameplayCallbacks
-        if GC._WHABlocked then return end
-
-        local reportFuncs = {
-            "ReportAttackFlow","ReportSecAttackFlow","ReportHurtFlow","ReportFireArms",
-            "ReportVerifyInfoFlow","ReportMrpcsFlow","ReportPlayerBehavior","ReportTeammatHurt",
-            "ReportPlayerMoveRoute","ReportPlayerPosition","ReportAimFlow","ReportHitFlow",
-            "ReportWallHack","ReportAimbot","ReportSpeedHack","ReportMagicBullet",
-            "ReportAbnormalMaterial","ReportDepthTestChange","ReportMemoryException",
-            "ReportMaterialScan","ReportShaderOverride","ReportCircleFlow",
-            "OnPlayerRPCValidateFailed","OnPlayerActorChannelError",
-            "OnPlayerSpectateException","OnShutdownAfterError"
-        }
-        for _, fn in ipairs(reportFuncs) do GC[fn] = nop end
-
-        local oldStateChanged = GC.OnDSPlayerStateChanged
-        GC.OnDSPlayerStateChanged = function(UID, state, ...)
-            if state and type(state) == "string" then
-                local s = state:lower()
-                if s:find("cheat") or s:find("ban") or s:find("integrity") then return end
-            end
-            if oldStateChanged then return oldStateChanged(UID, state, ...) end
-        end
-
-        GC._WHABlocked = true
-    end
-
-    local function spoofTssSdk()
-        pcall(function()
-            local t = _G.TssSdk
-            if t then
-                t.GetFileMD5 = function() return "" end
-                t.VerifyFileSignature = returnTrue
-                t.CheckIntegrity = returnTrue
-                t.ScanMemory = function() return true, {} end
-                t.IsEmulator = returnFalse
-                t.OnRecvData = nop
-            end
-        end)
-    end
-
-    local function disableDetectionSubsystems()
-        local sm = safe_require("GameLua.GameCore.Module.Subsystem.SubsystemMgr")
-        if not sm then return end
-
-        local targetSubs = {
-            "ClientWallhackDetectionSubsystem", "ClientESPDetectionSubsystem",
-            "ClientAimTrackingSubsystem", "ShootVerifySubSystemClient",
-            "ClientRenderCheckSubsystem", "ClientMemoryGuardSubsystem",
-            "ClientKernelCheckSubsystem", "ClientHawkEyePatrolSubsystem",
-            "ClientAntiCheatSubsystem", "IntegrityCheckSubsystem",
-            "FileCheckSubsystem", "AvatarExceptionSubsystem"
-        }
-        for _, sn in ipairs(targetSubs) do
-            local sub = sm:Get(sn)
-            if sub and type(sub) == "table" then
-                for k, v in pairs(sub) do
-                    if type(v) == "function" then
-                        if k:find("Report") or k:find("Send") or k:find("Verify") or
-                           k:find("Check") or k:find("Detect") or k:find("Scan") then
-                            sub[k] = nop
-                        end
-                    end
-                end
-
-                if sn == "ClientWallhackDetectionSubsystem" then
-                    sub.IsVisionNormal = returnTrue
-                    sub.GetVisibilityRate = function() return math.random(60, 85) end
-                elseif sn == "ClientESPDetectionSubsystem" then
-                    sub.HasESP = returnFalse
-                    sub.CheckOverlay = function() return "clean" end
-                elseif sn == "ClientAimTrackingSubsystem" then
-                    sub.GetAimData = function()
-                        return { accuracy = math.random(45,65), headshotRate = math.random(15,35) }
-                    end
-                    sub.IsAimNormal = returnTrue
-                elseif sn == "ClientMemoryGuardSubsystem" then
-                    sub.IsMemoryClean = function() return true, {code=0} end
-                    sub.ScanResult = function() return "clean" end
-                elseif sn == "ShootVerifySubSystemClient" then
-                    sub.OnShootVerifyFailed = nop
-                    sub.VerifyShot = returnTrue
-                end
-            end
-        end
-    end
-
-    local function disableHiggsBoson()
-        pcall(function()
-            local hbc = safe_require("GameLua.Mod.BaseMod.Common.Security.HiggsBosonComponent")
-            if hbc then
-                hbc.bMHActive = false
-                hbc.bCallPreReplication = false
-                if hbc.ControlMHActive then hbc.ControlMHActive = nop end
-                if hbc.StartAvatarCheck then hbc.StartAvatarCheck = nop end
-                if hbc.BlackList then
-                    for k in pairs(hbc.BlackList) do hbc.BlackList[k] = nil end
-                end
-            end
-            if _G.AvatarCheckCallback then
-                _G.AvatarCheckCallback.StartAvatarCheck = nop
-                _G.AvatarCheckCallback.OnReportItemID = nop
-            end
-            _G.BlackList = {}
-        end)
-    end
-
-    function bypass.Init()
-        blockScreenshots()
-        blockGameplayCallbacks()
-        spoofTssSdk()
-        disableDetectionSubsystems()
-        disableHiggsBoson()
-    end
-
-    _G.WHABypass = bypass
-end
-
--- ========================================================================
--- BYPASS EXECUTION
--- ========================================================================
-local function _BYPASS_Execute()
-    if _G._BYPASS_DONE then return end
-    local ok, err = pcall(function()
-        _G._WHA_BYPASS_ACTIVE = true
-        _BYPASS_InstallUltimateWallhackBypass()
-        _BYPASS_SetupWHABypassTable()
-        if _G.WHABypass and _G.WHABypass.Init then
-            _G.WHABypass.Init()
-        end
-        _G._BYPASS_DONE = true
-        print("[ORDER] All bypasses executed")
-    end)
-    if not ok then
-        print("[ORDER] Bypass failed, will retry:", tostring(err))
-        _G._BYPASS_DONE = false
-    end
-end
-
--- Expose globally so callback bridge / any other scope can trigger it.
-_G._BYPASS_Execute = _BYPASS_Execute
-end -- V9.5 integration: exported callback retains the scoped helpers.
-
--- ============================================================================
--- ============================================================================
--- BYPASS END
--- ============================================================================
--- ============================================================================
 
 -- ============================================================================
 -- MAIN SCRIPT CALLBACK BRIDGE | tracking and settings maintenance
@@ -458,16 +40,12 @@ end -- V9.5 integration: exported callback retains the scoped helpers.
 -- ============================================================================
 -- MAIN SCRIPT CALLBACK BRIDGE END
 
--- Immediate bypass attempt on script load (in case a pawn is already present).
-if Client and _G._BYPASS_Execute then pcall(_G._BYPASS_Execute) end
-
 _G.MWConfig = _G.MWConfig or {}
 _G.MWConfig.IpadView = _G.MWConfig.IpadView or false
 _G.LexusState = _G.LexusState or {}
 _G.LexusState.CustomTextData = _G.LexusState.CustomTextData or {}
 _G.LexusState.CustomTextData.IpadViewFOV = _G.LexusState.CustomTextData.IpadViewFOV or 120
 
--- g_vipserver_GetLocalPlayer made by VIP Server
 local function g_vipserver_GetLocalPlayer()
     local ok, GDP = pcall(require, "GameLua.GameCore.Data.GameplayData")
     if not ok or not GDP then return nil end
@@ -476,7 +54,6 @@ local function g_vipserver_GetLocalPlayer()
     return nil
 end
 
--- g_vipserver_ApplyiPadView made by VIP Server
 local function g_vipserver_ApplyiPadView()
     local player = g_vipserver_GetLocalPlayer()
     if not player then return end
@@ -1731,7 +1308,7 @@ end
 -- Feature rows, option values and authentication stay owned by this script.
 local g_vipserver_EnsureHackMenu
 do
-    local VERSION = "LunarSettings.V9.14.WowMapTab"
+    local VERSION = "LunarSettings.V9.15"
     local function runtime()
         local state = _G.LunarNativeSettingsRuntime
         if type(state) ~= "table" then state = {}; _G.LunarNativeSettingsRuntime = state end
@@ -1890,8 +1467,14 @@ do
             SetFunc=function(c,v) return featureState().SetESP(version,key,value(c,v)) end}
     end
     local V1={espAll(1)}
-    for _,entry in ipairs({{"Name","ESP Name (enemy name)"},{"Line","ESP Line (line to enemy)"},{"Health","ESP Health (HP bar)"},{"Distance","ESP Distance (meter)"},{"EnemyCounter","ESP Counter (enemy count)"},
-        {"GrenadeWarning","Grenade Warning"}}) do
+    for _,entry in ipairs({
+        {"Name","ESP Name (enemy name)"},
+        {"Line","ESP Line (line to enemy)"},
+        {"Health","ESP Health (HP bar)"},
+        {"Distance","ESP Distance (meter)"},
+        {"EnemyCounter","ESP Counter (enemy count)"},
+        {"GrenadeWarning","Grenade Warning"}
+    }) do
         V1[#V1+1]=espSwitch(1,entry[1],entry[2])
     end
     local V2={espAll(2),
@@ -1929,11 +1512,11 @@ do
         GetFunc=function() return featureState().Settings.AimEnabled end,
         SetFunc=function(c,v) featureState().SetAim(value(c,v));return true end}
     if sliderReady then
-        Aim[#Aim+1]=rangeItem("LunarAimSpeed","Aim Speed",100,120,"LunarAim",
+        Aim[#Aim+1]=rangeItem("LunarAimSpeed","Aim Speed (hardness)",100,300,"LunarAim",
             function() return featureState().Settings.AimSpeed end,"SetAimSpeed")
-        Aim[#Aim+1]=rangeItem("LunarAimFOV","Aim FOV",10,100,"LunarAim",
+        Aim[#Aim+1]=rangeItem("LunarAimFOV","Aim FOV",10,200,"LunarAim",
             function() return featureState().Settings.AimFOV end,"SetAimFOV")
-        Aim[#Aim+1]=rangeItem("LunarAimDist","Aim Distance (m)",50,400,"LunarAim",
+        Aim[#Aim+1]=rangeItem("LunarAimDist","Aim Distance (m)",50,800,"LunarAim",
             function() return featureState().Settings.AimDist end,"SetAimDist")
         Aim[#Aim+1]=rangeItem("LunarAimScopePred","Aim Prediction (0=off)",0,100,"LunarAim",
             function() return featureState().Settings.AimScopePred end,"SetAimScopePred")
@@ -1966,11 +1549,11 @@ do
         GetFunc=function() return featureState().Settings.AimShotgun end,
         SetFunc=function(c,v) featureState().SetAimShotgun(value(c,v));return true end}
     if sliderReady then
-        Aim[#Aim+1]=rangeItem("LunarManualAimSpeed","Shotgun Speed",100,120,"LunarAimShotgun",
+        Aim[#Aim+1]=rangeItem("LunarManualAimSpeed","Shotgun Speed (hardness)",100,300,"LunarAimShotgun",
             function() return featureState().Settings.ManualAimSpeed end,"SetManualAimSpeed")
-        Aim[#Aim+1]=rangeItem("LunarManualAimFOV","Shotgun FOV",10,100,"LunarAimShotgun",
+        Aim[#Aim+1]=rangeItem("LunarManualAimFOV","Shotgun FOV",10,200,"LunarAimShotgun",
             function() return featureState().Settings.ManualAimFOV end,"SetManualAimFOV")
-        Aim[#Aim+1]=rangeItem("LunarManualAimDist","Shotgun Distance (m)",50,400,"LunarAimShotgun",
+        Aim[#Aim+1]=rangeItem("LunarManualAimDist","Shotgun Distance (m)",50,800,"LunarAimShotgun",
             function() return featureState().Settings.ManualAimDist end,"SetManualAimDist")
     end
     Aim[#Aim+1]={Key="LunarManualAimTarget",UI=AliasMap.Switcher,Text="Shotgun Aim Part (Head/Body/Leg)",
@@ -2030,138 +1613,11 @@ do
             GetFunc=function() return featureState().Settings[key] end,
             SetFunc=function(c,v) return featureState().SetWallColor(key,value(c,v)) end})
     end
-    -- === PREMIUM SKINS (auto premium sets, local player only) ===
-    local function skinCfg() return _G.g_vipserver_SkinConfig end
-    local function skinOn(v) return (value(v)==true or value(v)==1) end
-    local sliderData = (_G.g_vipserver_SkinSliderData and _G.g_vipserver_SkinSliderData()) or {}
-    -- Native + / - slider. Labels are plain names only; no "slider" suffix.
-    local function skinSlider(key, label, data, onPick)
-        local ids = data and data.value or {}
-        local texts = data and data.text or {}
-        local max = #ids
-        if max <= 0 then max = 1 end
-        local item = {
-            Key=key, Text=label, ExpandHandle="LunarSkinMaster",
-            GetFunc=function()
-                local cfg=skinCfg(); if not cfg then return 1 end
-                cfg.Sliders=cfg.Sliders or {}
-                local idx=tonumber(cfg.Sliders[key]) or 1
-                if idx<1 or idx>max then idx=1 end
-                return idx
-            end,
-            SetFunc=function(c,v)
-                local cfg=skinCfg(); if not cfg then return true end
-                cfg.Sliders=cfg.Sliders or {}
-                local idx=math.floor(tonumber(value(c,v)) or 1)
-                if idx<1 or idx>max then idx=1 end
-                cfg.Sliders[key]=idx
-                local id=ids[idx]
-                if id and onPick then pcall(onPick,id) end
-                cfg.Refresh=true; cfg.LastRun=0
-                if _G.g_vipserver_SkinTick then pcall(_G.g_vipserver_SkinTick) end
-                if _G.LunarFeatures and _G.LunarFeatures.MarkDirty then pcall(_G.LunarFeatures.MarkDirty,true) end
-                return true
-            end}
-        if sliderReady and AliasMap.Slider then
-            item.UI=AliasMap.Slider
-            item.Min=1
-            item.Max=max
-        else
-            item.UI=AliasMap.CompactSwitcher or AliasMap.Switcher
-            local st,sv={},{}
-            for i=1,max do st[i]=texts[i] or tostring(i); sv[i]=i end
-            item.SwitcherText=st; item.SwitcherValue=sv
-        end
-        return item
-    end
-    local function skinOverride(kind)
-        return function(id)
-            local cfg=skinCfg(); if not cfg then return end
-            cfg["Override_"..kind]=id
-        end
-    end
-    local function skinWeaponBaseOverride(base)
-        return function(id)
-            local cfg=skinCfg(); if not cfg then return end
-            cfg.WeaponOverrideByBase=cfg.WeaponOverrideByBase or {}
-            cfg.WeaponOverrideByBase[tonumber(base) or base]=id
-        end
-    end
-    local function skinVehicleBaseOverride(base)
-        return function(id)
-            local cfg=skinCfg(); if not cfg then return end
-            cfg.VehicleOverrideByBase=cfg.VehicleOverrideByBase or {}
-            cfg.VehicleOverrideByBase[tonumber(base) or base]=id
-        end
-    end
-    local Skins={
-        {Key="LunarSkinMaster",UI=AliasMap.Switcher,Text="* SKINS",ExpandIndex=0,
-            GetFunc=function() local cfg=skinCfg(); return cfg and cfg.Enabled==true end,
-            SetFunc=function(c,v)
-                local cfg=skinCfg(); if not cfg then return true end
-                local on=skinOn(v)
-                -- One button turns everything on/off: skins, kill message, dead box.
-                cfg.Enabled=on
-                cfg.Outfit=on; cfg.Weapon=on; cfg.Vehicle=on; cfg.Pet=on
-                cfg.KillMessage=on; cfg.DeadBox=on
-                cfg.Refresh=true; cfg.LastRun=0
-                if on and featureState().Wake then pcall(featureState().Wake) end
-                if _G.g_vipserver_SkinTick then pcall(_G.g_vipserver_SkinTick) end
-                if featureState().MarkDirty then pcall(featureState().MarkDirty,true) end
-                return true
-            end},
-        {Key="LunarSkinSafeMode",UI=AliasMap.Switcher,Text="BR Safe Mode (TDM/WOW only)",ExpandHandle="LunarSkinMaster",
-            GetFunc=function() local cfg=skinCfg(); return not cfg or cfg.SafeMode~=false end,
-            SetFunc=function(c,v)
-                local cfg=skinCfg(); if not cfg then return true end
-                cfg.SafeMode=(value(v)==true or value(v)==1)
-                cfg.Refresh=true; cfg.LastRun=0
-                if _G.g_vipserver_SkinTick then pcall(_G.g_vipserver_SkinTick) end
-                if _G.LunarFeatures and _G.LunarFeatures.MarkDirty then pcall(_G.LunarFeatures.MarkDirty,true) end
-                return true
-            end},
-        -- Top: outfit / bag / helmet.
-        skinSlider("LunarSliderOutfit","Outfit",sliderData.Outfit,skinOverride("Suit")),
-        skinSlider("LunarSliderBag","Bagpack",sliderData.Bag,skinOverride("Bag")),
-        skinSlider("LunarSliderHelmet","Helmet",sliderData.Helmet,skinOverride("Helmet")),
-    }
-    -- Middle: one plain-named slider per gun.
-    for _, profile in ipairs(_G.g_vipserver_GunProfiles or {}) do
-        local data = sliderData.Guns and sliderData.Guns[profile.key]
-        if data and #(data.value or {}) > 0 then
-            Skins[#Skins + 1] = skinSlider(
-                "LunarSliderGun_" .. profile.key, profile.label,
-                data, skinWeaponBaseOverride(profile.base))
-        end
-    end
-    -- End: real car names, each with its own slider.
-    local vehicleNames = sliderData.VehicleNames or {}
-    for _, base in ipairs(sliderData.VehicleBases or {}) do
-        local data = sliderData.Vehicles and sliderData.Vehicles[base]
-        if data and #(data.value or {}) > 0 then
-            Skins[#Skins + 1] = skinSlider(
-                "LunarSliderCar_" .. tostring(base), vehicleNames[base] or ("Car " .. tostring(base)),
-                data, skinVehicleBaseOverride(base))
-        end
-    end
-    Skins[#Skins + 1] = skinSlider("LunarSliderChute","Parachute",sliderData.Parachute,skinOverride("Parachute"))
-    -- Magic Bullet lives in its own map tab now. Same keys/settings/persistence.
-    local Wow={
-        {Key="LunarMagicBody",UI=AliasMap.Switcher,Text="* MAGIC BULLET (BODY ONLY)",ExpandIndex=0,
-            GetFunc=function() return featureState().Settings.MagicBulletOnlyBody end,
-            SetFunc=function(c,v) featureState().SetMagicBulletOnlyBody(value(c,v));return true end},
-        {Key="LunarMagicBodyLevel",UI=AliasMap.Switcher,Text="Magic Power (Low/Medium/High)",
-            ExpandHandle="LunarMagicBody",SwitcherText={"Low","Medium","High"},SwitcherValue={1,2,3},
-            GetFunc=function() return featureState().Settings.MagicBodyLevel end,
-            SetFunc=function(c,v) featureState().SetMagicBodyLevel(value(c,v));return true end},
-    }
     local page={Key="HackMenu",Text="VIP MENU",UIKey="Setting_Page_Privacy",Category={
         {Key="Lunar_AimBot",Text="VIP AIMBOT",Stack=Aim},
         {Key="Lunar_ESP_V1",Text="ESP V1",Stack=V1},
         {Key="Lunar_ESP_V2",Text="ESP V2",Stack=V2},
-        {Key="Lunar_Other",Text="EXTRA FEATURES",Stack=Other},
-        {Key="Lunar_Skins",Text="SKINS",Stack=Skins},
-        {Key="Lunar_Wow_Map",Text="FOR WOW MAP",Stack=Wow}
+        {Key="Lunar_Other",Text="EXTRA FEATURES",Stack=Other}
     }}
 
         return page
@@ -2246,7 +1702,7 @@ do
     end
 end
 
--- ESP configuration made by VIP Server
+-- ESP configuration
 _G.g_vipserver_VIPShotESP = _G.g_vipserver_VIPShotESP or {
 
     Enabled = true,
@@ -2313,7 +1769,7 @@ if (tonumber(_G.g_vipserver_VIPShotESP.ScanInterval) or 0) > 0.05 then
 end
 _G.VIPShotESP = _G.g_vipserver_VIPShotESP
 
--- ESP runtime state made by VIP Server
+-- ESP runtime state
 local g_vipserver_ShotESP = {
     Canvas = nil,
     RootUI = nil,
@@ -2393,7 +1849,6 @@ pcall(function() GameplayStaticsESP = import("GameplayStatics") end)
 local ESPGameplayData=nil
 pcall(function() ESPGameplayData=require("GameLua.GameCore.Data.GameplayData") end)
 
--- g_vipserver_ESPV2 made by VIP Server
 local function g_vipserver_ESPV2(x, y)
     if V2 then return V2(x, y) end
     return {X = x, Y = y}
@@ -2407,17 +1862,16 @@ local function g_vipserver_ESPV3(x, y, z)
     return {X = x, Y = y, Z = z}
 end
 
--- ESP color made by VIP Server
+-- ESP color
 local function g_vipserver_ESPColor(r, g, b, a)
     if LinearColor then return LinearColor(r, g, b, a or 1.0) end
     return {R=r, G=g, B=b, A=a or 1.0}
 end
 
--- ESP color theme made by VIP Server
+-- ESP color theme
 local ESP_REAL = g_vipserver_ESPColor(0.90, 0.14, 0.14, 0.98)
 local ESP_BOT  = g_vipserver_ESPColor(0.18, 0.86, 0.36, 0.98)
 local ESP_WHITE = g_vipserver_ESPColor(1.0, 1.0, 1.0, 1.0)
-local ESP_BLACK = g_vipserver_ESPColor(0.0, 0.0, 0.0, 1.0)
 -- Snap line state colors: visible=green, hidden=red, knocked=white, bot=black
 local ESP_LINE_VISIBLE = g_vipserver_ESPColor(0.10, 1.00, 0.25, 1.0)
 local ESP_LINE_HIDDEN  = g_vipserver_ESPColor(1.00, 0.10, 0.10, 1.0)
@@ -2426,14 +1880,8 @@ local ESP_LINE_BOT     = g_vipserver_ESPColor(0.00, 0.00, 0.00, 1.0)
 local ESP_TEXT_CLEAR = g_vipserver_ESPColor(0.0,0.0,0.0,0.0)
 -- Premium text drop shadow (applied after the font reset clears shadows).
 local ESP_TEXT_SHADOW = g_vipserver_ESPColor(0.0,0.0,0.0,0.88)
-local ESP_HEADER_BG = g_vipserver_ESPColor(0.0, 0.0, 0.0, 0.78)
-local ESP_COUNTER_RED = g_vipserver_ESPColor(1.0, 0.055, 0.105, 1.0)
-local ESP_COUNTER_RED_DARK = g_vipserver_ESPColor(0.12, 0.008, 0.012, 1.0)
-local ESP_COUNTER_BLUE = g_vipserver_ESPColor(0.18, 0.86, 0.36, 1.0)
-local ESP_COUNTER_BLUE_DARK = g_vipserver_ESPColor(0.012, 0.06, 0.025, 1.0)
-local ESP_COUNTER_CENTER = g_vipserver_ESPColor(0.075, 0.080, 0.095, 1.0)
 
--- ESP gradient color made by VIP Server
+-- ESP gradient color
 local function g_vipserver_ESPScaleColor(color, factor, alphaMul)
     if not color then return g_vipserver_ESPColor(1, 1, 1, 1) end
     local r = math.max(0.0, math.min(1.0, (tonumber(color.R) or 1.0) * (factor or 1.0)))
@@ -2443,12 +1891,8 @@ local function g_vipserver_ESPScaleColor(color, factor, alphaMul)
     return g_vipserver_ESPColor(r, g, b, a)
 end
 
-local ESP_REAL_DARK  = g_vipserver_ESPScaleColor(ESP_REAL, 0.68, 1.0)
 local ESP_REAL_LIGHT = g_vipserver_ESPScaleColor(ESP_REAL, 1.12, 0.82)
-local ESP_BOT_DARK   = g_vipserver_ESPScaleColor(ESP_BOT, 0.68, 1.0)
 local ESP_BOT_LIGHT  = g_vipserver_ESPScaleColor(ESP_BOT, 1.10, 0.82)
-local ESP_WHITE_SOFT = g_vipserver_ESPColor(0.94, 0.94, 0.94, 0.98)
-local ESP_WHITE_GLOSS = g_vipserver_ESPColor(1.0, 1.0, 1.0, 0.34)
 
 local g_vipserver_ESPTheme
 do
@@ -2468,7 +1912,7 @@ g_vipserver_ESPTheme=function(isBot)
     return isBot and ESP_BOT_THEME or ESP_REAL_THEME
 end
 end
--- ESP object validation made by VIP Server
+-- ESP object validation
 local function g_vipserver_ESPValid(obj)
     if not obj then return false end
     if not slua or not slua.isValid then return false end
@@ -2493,7 +1937,7 @@ function ESPShared.VectorValues(v)
         and math.abs(x)<1e12 and math.abs(y)<1e12 and math.abs(z)<1e12 then return x,y,z end
 end
 
--- ESP timing made by VIP Server
+-- ESP timing
 local function g_vipserver_ESPNow()
     local t = nil
     pcall(function()
@@ -2509,14 +1953,14 @@ local function g_vipserver_ESPNow()
     return ESPShared.SafeNumber(g_vipserver_ShotESP.TimerClock,0.0,0.0,1e12)
 end
 
--- ESP world access made by VIP Server
+-- ESP world access
 local function g_vipserver_ESPWorld()
     local w = nil
     pcall(function() if slua and slua.getWorld then w = slua.getWorld() end end)
     return w
 end
 
--- ESP player controller made by VIP Server
+-- ESP player controller
 local function g_vipserver_ESPGetController()
     local pc = nil
     pcall(function()
@@ -2531,7 +1975,7 @@ local function g_vipserver_ESPGetController()
     return g_vipserver_ESPValid(pc) and pc or nil
 end
 
--- ESP local player made by VIP Server
+-- ESP local player
 local function g_vipserver_ESPGetLocalCharacter()
     local c = nil
     pcall(function()
@@ -2548,7 +1992,6 @@ local function g_vipserver_ESPGetLocalCharacter()
     return g_vipserver_ESPValid(c) and c or nil
 end
 
--- g_vipserver_ESPGetPlayerState made by VIP Server
 local function g_vipserver_ESPGetPlayerState(character)
     if not g_vipserver_ESPValid(character) then return nil end
     local ps = nil
@@ -2564,7 +2007,6 @@ local function g_vipserver_ESPGetPlayerState(character)
     return g_vipserver_ESPValid(ps) and ps or nil
 end
 
--- g_vipserver_ESPNormalizeName made by VIP Server
 local function g_vipserver_ESPNormalizeName(value)
     if value == nil or value == false then return nil end
     local ok, text = pcall(tostring, value)
@@ -2575,12 +2017,11 @@ local function g_vipserver_ESPNormalizeName(value)
     return text
 end
 
--- ESP player name made by VIP Server
+-- ESP player name
 local function g_vipserver_ESPResolvePlayerName(character)
     if not g_vipserver_ESPValid(character) then return nil end
     local name = nil
 
--- take made by VIP Server
     local function take(value)
         if not name then name = g_vipserver_ESPNormalizeName(value) end
     end
@@ -2606,7 +2047,6 @@ local function g_vipserver_ESPResolvePlayerName(character)
     return name
 end
 
--- g_vipserver_ESPGetPlayerKey made by VIP Server
 local function g_vipserver_ESPGetPlayerKey(character)
     local key = nil
     pcall(function() if character.GetPlayerKey then key = character:GetPlayerKey() end end)
@@ -2621,7 +2061,7 @@ local function g_vipserver_ESPGetPlayerKey(character)
     return tostring(key) .. "_" .. tostring(character)
 end
 
--- ESP team detection made by VIP Server
+-- ESP team detection
 local function g_vipserver_ESPGetTeamID(character)
     if not g_vipserver_ESPValid(character) then return nil end
     local id = nil
@@ -2637,7 +2077,7 @@ local function g_vipserver_ESPGetTeamID(character)
     return id
 end
 
--- ESP alive detection made by VIP Server
+-- ESP alive detection
 local ESPFinishedLastBreath,ESPDeadPawnState
 pcall(function() ESPFinishedLastBreath=import("ECharacterHealthStatus").FinishedLastBreath end)
 pcall(function() ESPDeadPawnState=EPawnState and EPawnState.Dead end)
@@ -2899,9 +2339,6 @@ do
         if g_vipserver_StartSettingsMaintenance then
             pcall(g_vipserver_StartSettingsMaintenance,actor)
         end
-        if not _G._BYPASS_DONE and type(_G._BYPASS_Execute)=="function" then
-            pcall(_G._BYPASS_Execute)
-        end
         for _,spec in ipairs(eventSpecs) do
             local delegate=observerMember(actor,spec.Name)
             local add=observerMember(delegate,"Add")
@@ -2989,7 +2426,7 @@ local function g_vipserver_ESPIsBot(character, key, providedCache, providedNow)
     return result == true
 end
 
--- ESP actor position made by VIP Server
+-- ESP actor position
 local function g_vipserver_ESPActorLocation(character)
     local loc = nil
     if not g_vipserver_ESPValid(character) then return nil end
@@ -3000,16 +2437,7 @@ local function g_vipserver_ESPActorLocation(character)
     return loc
 end
 
--- ESP distance calculation made by VIP Server
-local function g_vipserver_ESPDistanceMeters(a,b)
-    local ax,ay,az=ESPShared.VectorValues(a)
-    local bx,by,bz=ESPShared.VectorValues(b)
-    if not ax or not bx then return math.huge end
-    local dx,dy,dz=ax-bx,ay-by,az-bz
-    return math.sqrt(dx*dx+dy*dy+dz*dz)/100.0
-end
-
--- Line-of-sight made by VIP Server.
+-- Line-of-sight check.
 -- A plain LineOfSightTo traces to the actor centre, so an enemy whose head is
 -- peeking over a wall/rock still reports "hidden" and the snap line wrongly
 -- turns red. The alternate UE check samples the actor bounds, so it finds a
@@ -3033,7 +2461,7 @@ local function g_vipserver_ESPHasLineOfSight(pc, character)
     return seen
 end
 
--- Snap line state resolver made by VIP Server.
+-- Snap line state resolver.
 -- Priority: knocked (white) -> bot (black) -> visible (green) / hidden (red).
 -- Visibility is cached briefly so moving behind cover does not thrash colors.
 local g_vipserver_ESPLineStateCache = {}
@@ -3094,7 +2522,6 @@ local function g_vipserver_ESPLineColorFor(pc, character, key, isBot, now, scope
     if rec.Hidden then return "HIDDEN", ESP_LINE_HIDDEN end
     return "VISIBLE", ESP_LINE_VISIBLE
 end
-
 
 -- A memo lives for one scheduler callback only.
 -- Callback-local values never retain actors, controllers or native locations
@@ -3256,7 +2683,7 @@ local function g_vipserver_ESPFilterEnemies(list, myLocation, maxRange, alive)
     return realCount,botCount
 end
 
--- ESP character vertical bounds made by VIP Server
+-- ESP character vertical bounds
 local function g_vipserver_ESPGetCharacterVerticalBounds(character,cachedLocation)
     if not g_vipserver_ESPValid(character) then return nil, nil end
 
@@ -3322,30 +2749,6 @@ local function g_vipserver_ESPGetCharacterVerticalBounds(character,cachedLocatio
 
     return center, halfHeight, cx, cy, cz
 end
-
--- ESP head and feet position made by VIP Server
-local function g_vipserver_ESPGetCharacterBoxLocs(character,cachedLocation)
-    local center, halfHeight, x, y, z = g_vipserver_ESPGetCharacterVerticalBounds(character,cachedLocation)
-    if not x or not halfHeight then return nil,nil end
-
-    local headLoc = g_vipserver_ESPV3(
-        x,
-        y,
-        z + halfHeight
-    )
-
-    local feetLoc = g_vipserver_ESPV3(
-        x,
-        y,
-        z - halfHeight
-    )
-
-    return headLoc, feetLoc, center
-end
-
--- ESP head position made by VIP Server
-
--- ESP feet position made by VIP Server
 
 -- Bounded inactive HUD widgets. Records retain native widget/slot structure,
 -- never an enemy key, actor, name, delegate, bone mesh or controller. Collapsed
@@ -3485,7 +2888,7 @@ function ESPWidgetPool.Take(pool,kind,canvas)
 end
 end
 
--- ESP widget destroy made by VIP Server
+-- ESP widget destroy
 local function g_vipserver_ESPDestroyWidgetData(data)
     if not data then return end
     if ESPWidgetPool.Release(data) then return end
@@ -3497,7 +2900,7 @@ local function g_vipserver_ESPDestroyWidgetData(data)
     end
 end
 
--- ESP widget cleanup made by VIP Server
+-- ESP widget cleanup
 local function g_vipserver_ESPResetWidgets()
     ESPWidgetPool.V2.Enabled=false
     for _, data in pairs(g_vipserver_ShotESP.Lines) do g_vipserver_ESPDestroyWidgetData(data) end
@@ -3551,7 +2954,7 @@ local function g_vipserver_ESPResetWidgets()
     ESPWidgetPool.V2.Enabled=true
 end
 
--- ESP HUD canvas made by VIP Server
+-- ESP HUD canvas
 local function g_vipserver_ESPGetCanvas()
     if g_vipserver_ESPValid(g_vipserver_ShotESP.Canvas) then return g_vipserver_ShotESP.Canvas end
     local root = nil
@@ -3635,7 +3038,7 @@ local function g_vipserver_ESPGetTemplateTextStyle()
     return g_vipserver_ShotESP.TemplateFont
 end
 
--- ESP viewport size made by VIP Server
+-- ESP viewport size
 local function g_vipserver_ESPViewport(pc)
     local w,h
     local function take(x,y)
@@ -3653,7 +3056,7 @@ local function g_vipserver_ESPViewport(pc)
     return w or 2400.0,h or 1080.0
 end
 
--- ESP HUD canvas made by VIP Server
+-- ESP HUD canvas
 local function g_vipserver_ESPGetCanvasLocalSize()
     local canvas = g_vipserver_ESPGetCanvas()
     if not g_vipserver_ESPValid(canvas) then return nil, nil end
@@ -3678,7 +3081,7 @@ local function g_vipserver_ESPGetCanvasLocalSize()
     return cw, ch
 end
 
--- ESP canvas transform made by VIP Server
+-- ESP canvas transform
 local function g_vipserver_ESPUpdateCanvasTransform(pc)
     local canvas = g_vipserver_ESPGetCanvas()
     if not g_vipserver_ESPValid(canvas) then return false end
@@ -3735,7 +3138,7 @@ local function g_vipserver_ESPUpdateCanvasTransform(pc)
     return true
 end
 
--- ESP world to HUD projection made by VIP Server
+-- ESP world to HUD projection
 local function g_vipserver_ESPProject(pc,worldLoc)
     local frame=ESPShared.Frame
     -- Skeleton results own their output; only the immediate raw scratch is shared.
@@ -3885,10 +3288,9 @@ function ESPShared.BehindEdge(pc,actor,state,key)
     return x,y,sign,forward
 end
 
-
 -- ESP text setter with FText conversion fallback
 
--- ESP font style made by VIP Server
+-- ESP font style
 local function g_vipserver_ESPSetFont(textWidget, size)
     if not g_vipserver_ESPValid(textWidget) then return end
     g_vipserver_ESPGetTemplateTextStyle()
@@ -3922,7 +3324,7 @@ local function g_vipserver_ESPSetFont(textWidget, size)
     end)
 end
 
--- ESP text color made by VIP Server
+-- ESP text color
 local function g_vipserver_ESPSetTextColor(textWidget, color)
     if not g_vipserver_ESPValid(textWidget) or not color then return end
     local applied = false
@@ -3946,7 +3348,7 @@ local function g_vipserver_ESPSetTextColor(textWidget, color)
     pcall(function() if textWidget.SetRenderOpacity then textWidget:SetRenderOpacity(1.0) end end)
 end
 
--- Premium drop shadow made by VIP Server. Must run after ESPSetFont because
+-- Premium drop shadow. Must run after ESPSetFont because
 -- the font setter clears the shadow fields on every call.
 local function g_vipserver_ESPApplyTextShadow(textWidget, color)
     if not g_vipserver_ESPValid(textWidget) then return end
@@ -3960,7 +3362,7 @@ local function g_vipserver_ESPApplyTextShadow(textWidget, color)
     end)
 end
 
--- ESP line widget made by VIP Server
+-- ESP line widget
 local function g_vipserver_ESPCreateLine(color,parent)
     local canvas = parent or g_vipserver_ESPGetCanvas()
     if not g_vipserver_ESPValid(canvas) then return nil end
@@ -3992,7 +3394,7 @@ local function g_vipserver_ESPCreateLine(color,parent)
     return data
 end
 
--- ESP line made by VIP Server
+-- ESP line
 local function g_vipserver_ESPDrawLine(data, x1, y1, x2, y2, thickness)
     if not data or not data.Widget or not data.Slot then return false end
     local dx, dy = x2-x1, y2-y1
@@ -4043,7 +3445,7 @@ local function g_vipserver_ESPDrawLine(data, x1, y1, x2, y2, thickness)
     return true
 end
 
--- ESP widget hide made by VIP Server
+-- ESP widget hide
 local function g_vipserver_ESPHide(data)
     if data and data.Visible~=false and data.Widget then
         local ok=pcall(function() data.Widget:SetWidgetVisibility(UEnums.ESlateVisibility.Collapsed) end)
@@ -4137,16 +3539,6 @@ local function g_vipserver_ESPHideGroup(group)
     for _, data in ipairs(group) do g_vipserver_ESPHide(data) end
 end
 
-local function g_vipserver_ESPHideDetailedEnemy(key)
-    g_vipserver_ESPHide(g_vipserver_ShotESP.Lines[key])
-    g_vipserver_ESPHideGroup(g_vipserver_ShotESP.Boxes[key])
-    g_vipserver_ESPHideGroup(g_vipserver_ShotESP.HealthBars[key])
-    g_vipserver_ESPHideGroup(g_vipserver_ShotESP.Skeletons[key])
-    g_vipserver_ESPHideGroup(g_vipserver_ShotESP.Headers[key])
-    local decor=g_vipserver_ShotESP.Decorations[key]
-    if decor and decor.Visible~=false then pcall(function() decor.Widget:SetWidgetVisibility(UEnums.ESlateVisibility.Collapsed) end) decor.Visible=false end
-end
-
 local g_vipserver_ESPHealthRatio
 
 local function g_vipserver_ESPSetGroupVisible(group,visible)
@@ -4193,7 +3585,6 @@ end
 local function g_vipserver_ESPDecorGroup(data,name,count,color)
     return g_vipserver_ESPLineGroup(data.Groups,name,count,color,data.Widget)
 end
-
 
 local function g_vipserver_ESPBuildArcs(data)
     local group=g_vipserver_ESPDecorGroup(data,"Arcs",26,ESP_REAL)
@@ -4460,8 +3851,6 @@ local function g_vipserver_ESPUpdateHeaderFrame(key,head,feet,enabled,isBot)
     for _, piece in ipairs(group) do piece.Drawn = piece.Visible == true end
 end
 
-
-
 g_vipserver_ESPHealthRatio = function(character)
     local hp, maxHp = nil, nil
     pcall(function()
@@ -4475,9 +3864,6 @@ g_vipserver_ESPHealthRatio = function(character)
     return math.max(0.0,math.min(1.0,hp/maxHp))
 end
 
-
-
-
 local g_vipserver_ESPBones = {
     head={"Head","head","head_01"}, neck={"neck_01","Neck","neck"}, pelvis={"pelvis","Pelvis"},
     ls={"upperarm_l","UpperArm_L","clavicle_l"}, le={"lowerarm_l","LowerArm_L"}, lw={"hand_l","Hand_L"},
@@ -4485,7 +3871,12 @@ local g_vipserver_ESPBones = {
     lh={"thigh_l","Thigh_L","hip_l"}, lk={"calf_l","Calf_L","knee_l"}, la={"foot_l","Foot_L"},
     rh={"thigh_r","Thigh_R","hip_r"}, rk={"calf_r","Calf_R","knee_r"}, ra={"foot_r","Foot_R"}
 }
-local g_vipserver_ESPBoneLinks={{"head","neck"},{"neck","ls"},{"ls","le"},{"le","lw"},{"neck","rs"},{"rs","re"},{"re","rw"},{"neck","pelvis"},{"pelvis","lh"},{"lh","lk"},{"lk","la"},{"pelvis","rh"},{"rh","rk"},{"rk","ra"}}
+local g_vipserver_ESPBoneLinks={
+    {"head","neck"},{"neck","ls"},{"ls","le"},{"le","lw"},
+    {"neck","rs"},{"rs","re"},{"re","rw"},{"neck","pelvis"},
+    {"pelvis","lh"},{"lh","lk"},{"lk","la"},{"pelvis","rh"},
+    {"rh","rk"},{"rk","ra"}
+}
 
 -- Cache only the bone-name lookup; world positions and camera projections remain fresh.
 local function g_vipserver_ESPBoneScreen(pc, mesh, id, names, cache)
@@ -4546,7 +3937,7 @@ local function g_vipserver_ESPUpdateSkeleton(key, character, pc, enabled, isBot)
     end
 end
 
--- ESP enemy name widget made by VIP Server
+-- ESP enemy name widget
 local function g_vipserver_ESPCreateNameTag(isBot)
     local canvas = g_vipserver_ESPGetCanvas()
     if not g_vipserver_ESPValid(canvas) then return nil end
@@ -4629,7 +4020,7 @@ local function g_vipserver_ESPCreateNameTag(isBot)
     return ESPWidgetPool.Tag(ESPWidgetPool.V2,"NameV2",canvas,data)
 end
 
--- ESP enemy name and distance made by VIP Server
+-- ESP enemy name and distance
 local function g_vipserver_ESPUpdateNameTag(key, character, headScreen, footScreen, isBot, distance, forceName, forceDistance)
     local showName = _G.g_vipserver_ESPOptions.Name == true
     local showDistance = _G.g_vipserver_ESPOptions.Distance == true
@@ -4637,7 +4028,10 @@ local function g_vipserver_ESPUpdateNameTag(key, character, headScreen, footScre
     if forceDistance~=nil then showDistance=forceDistance==true end
     local data = g_vipserver_ShotESP.Names[key]
     if not showName and not showDistance then
-        if data and data.ContainerVisible~=false and g_vipserver_ESPValid(data.Widget) then pcall(function() data.Widget:SetWidgetVisibility(UEnums.ESlateVisibility.Collapsed) end) data.ContainerVisible=false end
+        if data and data.ContainerVisible~=false and g_vipserver_ESPValid(data.Widget) then
+            pcall(function() data.Widget:SetWidgetVisibility(UEnums.ESlateVisibility.Collapsed) end)
+            data.ContainerVisible=false
+        end
         return
     end
     -- Fix: only cache non-empty resolved names; "" is truthy in Lua so never cache it
@@ -4769,7 +4163,7 @@ local function g_vipserver_ESPUpdateNameTag(key, character, headScreen, footScre
     data.ContainerVisible=true
 end
 
--- ESP enemy and bot counter HUD made by VIP Server
+-- ESP enemy and bot counter HUD
 -- V2 uses an "Apex Instrument" layout: obsidian glass, plasma-red / ice-cyan
 -- wings, gold aircraft-grade framing and live count meters.
 local function g_vipserver_ESPCreateCounter()
@@ -4983,7 +4377,7 @@ local function g_vipserver_ESPCreateCounter()
         Pieces=pieces,MeterWidgets=meter,MeterPalette=palette,ViewportAnchored=anchored}
 end
 
--- ESP counter position and tracer origin made by VIP Server
+-- ESP counter position and tracer origin
 local function g_vipserver_ESPUpdateCounter(realCount, botCount, pc)
 
     local data = g_vipserver_ShotESP.Counter
@@ -5063,7 +4457,7 @@ local function g_vipserver_ESPUpdateCounter(realCount, botCount, pc)
     return g_vipserver_ShotESP.TracerOrigin
 end
 
--- ESP enemy scan made by VIP Server
+-- ESP enemy scan
 local function g_vipserver_ESPScanEnemies()
     local pc = g_vipserver_ESPGetController()
     local me = g_vipserver_ESPGetLocalCharacter()
@@ -5107,7 +4501,7 @@ local function g_vipserver_ESPScanEnemies()
     return pc, realCount, botCount
 end
 
--- ESP stale widget cleanup made by VIP Server
+-- ESP stale widget cleanup
 local function g_vipserver_ESPPrune(active,alive)
     -- Visual caches follow the displayed set. Counting metadata follows alive.
     -- Move header children into their actor-free parent bundle before pruning
@@ -5174,19 +4568,6 @@ local GRENADE_COLORS = {
     [3]={R=255,G=150,B=40,A=255},      -- MOLOTOV: orange
     [5]={R=140,G=255,B=140,A=255},     -- SMOKE LAUNCHER: green
 }
--- Type-specific icon above each grenade; a darker offset copy adds 3D depth.
-local GRENADE_ICONS = {
-    [1]="(*)", [2]="(O)", [3]="/\\", [5]="[=]",
-}
-local function g_vipserver_GrenadeShadow(color)
-    return {
-        R=math.floor(color.R * 0.32),
-        G=math.floor(color.G * 0.32),
-        B=math.floor(color.B * 0.32),
-        A=255,
-    }
-end
-
 local function g_vipserver_GrenadeKindByName(name)
     if type(name) ~= "string" then return 0 end
     local n = name:lower()
@@ -5333,70 +4714,6 @@ local function g_vipserver_GrenadeTimeLeft(actor, kind, gameTime)
     return left
 end
 
--- Real 3D wireframe icon above each grenade. Function availability is probed
--- once, but the shape is drawn every tick so the short-lived debug line stays
--- visible. On builds without these calls, the text icon below remains active.
--- Shapes: sphere = frag/launcher, cube = smoke/molotov.
-local function g_vipserver_GrenadeDraw3D(actor, kind, color, isActive)
-    local state = g_vipserver_GrenadeState
-    if not state.Probed3D then
-        state.Probed3D = true
-        if UKismetSystemLibrary then
-            if type(UKismetSystemLibrary.DrawDebugSphere) == "function" then
-                state.DrawSphere = UKismetSystemLibrary.DrawDebugSphere
-            end
-            if type(UKismetSystemLibrary.DrawDebugBox) == "function" then
-                state.DrawBox = UKismetSystemLibrary.DrawDebugBox
-            end
-        end
-        pcall(function()
-            local rotClass = _G.FRotator or import("Rotator")
-            if not rotClass then return end
-            local ok, rot = pcall(rotClass, 0, 0, 0)
-            if ok and rot then state.Rotator = rot end
-        end)
-    end
-    local useBox = (kind == 2 or kind == 3) and state.DrawBox ~= nil
-    local drawFn = useBox and state.DrawBox or state.DrawSphere
-    if not drawFn then return false end
-    local world = g_vipserver_ESPWorld()
-    if not world then return false end
-    local loc = nil
-    pcall(function() loc = actor:K2_GetActorLocation() end)
-    if not loc then return false end
-    local center = g_vipserver_ESPV3(loc.X, loc.Y, loc.Z + (isActive and 62 or 42))
-    local lineColor = g_vipserver_ESPColor(color.R / 255, color.G / 255, color.B / 255, 1.0)
-    local drew = false
-    if useBox then
-        local extent = g_vipserver_ESPV3(14, 14, 14)
-        local rot = state.Rotator or {Pitch=0, Yaw=0, Roll=0}
-        pcall(function()
-            drawFn(world, center, extent, lineColor, rot, 0.16, 3.0)
-            drew = true
-        end)
-        if not drew then
-            pcall(function()
-                drawFn(world, center, extent, lineColor, {Pitch=0, Yaw=0, Roll=0}, 0.16, 3.0)
-                drew = true
-            end)
-        end
-        if not drew and state.DrawSphere then
-            pcall(function()
-                state.DrawSphere(world, center, 16, 12, lineColor, 0.16, 3.0)
-                drew = true
-            end)
-        end
-    else
-        local radius = (kind == 5) and 20 or 15
-        pcall(function()
-            drawFn(world, center, radius, 12, lineColor, 0.16, 3.0)
-            drew = true
-        end)
-    end
-    state.Using3D = drew
-    return drew
-end
-
 local function g_vipserver_GrenadeTick(version, pc, me)
     local opt = version == 1 and _G.g_Botmater_ESPOptions or _G.g_vipserver_ESPOptions
     if not opt then return end
@@ -5477,7 +4794,7 @@ local function g_vipserver_GrenadeTick(version, pc, me)
     end
 end
 
--- ESP main HUD update made by VIP Server
+-- ESP main HUD update
 local function g_vipserver_ESPUpdate()
     local opt = _G.g_vipserver_ESPOptions
     local grenadeOn = opt and (opt.GrenadeWarning == true)
@@ -5742,7 +5059,6 @@ g_vipserver_ESPTick=function()
     end
 end
 
-
 _G.g_vipserver_VIPShotESPForceRefresh = function()
     if _G.__VIPShotESPRunner~=g_vipserver_ESPRunnerToken then return end
     g_vipserver_ESPRunnerToken.RenderDue=nil
@@ -5767,7 +5083,7 @@ do
     end
     F.Clamp=number
     settings.IpadFOV=number(settings.IpadFOV or _G.LexusState.CustomTextData.IpadViewFOV,90,120,120)
-    settings.AimSpeed=number(settings.AimSpeed,100,120,100)
+    settings.AimSpeed=number(settings.AimSpeed,100,300,170)
     settings.AimTarget=number(settings.AimTarget,1,3,1)
     settings.AimEnabled=settings.AimEnabled==true
     settings.WallEnabled=settings.WallEnabled==true
@@ -5777,8 +5093,8 @@ do
     settings.Aim2Enabled=settings.Aim2Enabled==true
     settings.MortarEnabled=settings.MortarEnabled==true
     -- V9.3 additions: fine-grained Aimbot V1 and ESP controls.
-    settings.AimFOV=number(settings.AimFOV,10,100,30)
-    settings.AimDist=number(settings.AimDist,50,400,120)
+    settings.AimFOV=number(settings.AimFOV,10,200,50)
+    settings.AimDist=number(settings.AimDist,50,800,300)
     -- Scope/Sniper aim prediction (0 = off). Leads moving targets.
     settings.AimScopePred=number(settings.AimScopePred,0,100,0)
     settings.KickControl=settings.KickControl==true
@@ -5792,15 +5108,13 @@ do
     settings.AimSniperScope=settings.AimSniperScope==true
     settings.AimShotgun=settings.AimShotgun==true
     -- Manual Aim: independent secondary aimbot with its own knobs.
-    settings.ManualAimSpeed=number(settings.ManualAimSpeed,100,120,100)
-    settings.ManualAimFOV=number(settings.ManualAimFOV,10,100,30)
-    settings.ManualAimDist=number(settings.ManualAimDist,50,400,120)
+    settings.ManualAimSpeed=number(settings.ManualAimSpeed,100,300,170)
+    settings.ManualAimFOV=number(settings.ManualAimFOV,10,200,50)
+    settings.ManualAimDist=number(settings.ManualAimDist,50,800,200)
     settings.ManualAimTarget=number(settings.ManualAimTarget,1,3,1)
     settings.ManualAimIgBot=settings.ManualAimIgBot==true
     settings.ManualAimIgKnock=settings.ManualAimIgKnock~=false
     settings.ManualAimVisCheck=settings.ManualAimVisCheck~=false
-    settings.MagicBulletOnlyBody=settings.MagicBulletOnlyBody==true
-    settings.MagicBodyLevel=number(settings.MagicBodyLevel,1,3,2)
     _G.g_Botmater_ESPOptions=_G.g_Botmater_ESPOptions or {}
     for _,key in ipairs({"Name","Line","Health","Distance","EnemyCounter","GrenadeESP","GrenadeWarning"}) do
         if _G.g_Botmater_ESPOptions[key]==nil then _G.g_Botmater_ESPOptions[key]=false end
@@ -5826,7 +5140,11 @@ do
                     end
                     for _,key in ipairs({"IpadFOV","AimSpeed","AimTarget"}) do
                         local val=payload:match("%f[%w_]"..key.."%s*=%s*([%d%.%-]+)")
-                        if val then settings[key]=number(val,key=="IpadFOV" and 90 or (key=="AimSpeed" and 100 or 1),key=="AimTarget" and 3 or 120,settings[key]) end
+                        if val then
+                            local lo=key=="AimTarget" and 1 or (key=="AimSpeed" and 100 or 90)
+                            local hi=key=="AimTarget" and 3 or (key=="AimSpeed" and 300 or 120)
+                            settings[key]=number(val,lo,hi,settings[key])
+                        end
                     end
                     for _,key in ipairs({"WallVisible","WallOccluded"}) do
                         local val=payload:match("%f[%w_]"..key.."%s*=%s*([%d%.%-]+)")
@@ -5836,7 +5154,7 @@ do
                         local val=payload:match("%f[%w_]"..key.."%s*=%s*([%d%.%-]+)")
                         if val then
                             local lo=(key=="AimFOV" and 10) or (key=="AimDist" and 50) or (key=="EspMaxTargets" and 5) or (key=="AimScopePred" and 0) or 400
-                            local hi=(key=="AimFOV" and 100) or (key=="AimDist" and 400) or (key=="EspMaxTargets" and 64) or (key=="AimScopePred" and 100) or 1000
+                            local hi=(key=="AimFOV" and 200) or (key=="AimDist" and 800) or (key=="EspMaxTargets" and 64) or (key=="AimScopePred" and 100) or 1000
                             settings[key]=number(val,lo,hi,settings[key])
                         end
                     end
@@ -5848,7 +5166,7 @@ do
                         local val=payload:match("%f[%w_]"..key.."%s*=%s*(%a+)")
                         if val=="true" or val=="false" then settings[key]=val=="true" end
                     end
-                    for _,key in ipairs({"AimSniperScope","AimShotgun","WallSafeMode","KickControl","MagicBulletOnlyBody"}) do
+                    for _,key in ipairs({"AimSniperScope","AimShotgun","WallSafeMode","KickControl"}) do
                         local val=payload:match("%f[%w_]"..key.."%s*=%s*(%a+)")
                         if val=="true" or val=="false" then settings[key]=val=="true" end
                     end
@@ -5857,13 +5175,13 @@ do
                         local val=payload:match("%f[%w_]"..key.."%s*=%s*(%a+)")
                         if val=="true" or val=="false" then settings[key]=val=="true" end
                     end
-                    for _,key in ipairs({"ManualAimSpeed","ManualAimFOV","ManualAimDist","ManualAimTarget","MagicBodyLevel"}) do
+                    for _,key in ipairs({"ManualAimSpeed","ManualAimFOV","ManualAimDist","ManualAimTarget"}) do
                         local val=payload:match("%f[%w_]"..key.."%s*=%s*([%d%.%-]+)")
                         if val then
-                            local lo,hi=100,120
-                            if key=="ManualAimFOV" then lo,hi=10,100
-                            elseif key=="ManualAimDist" then lo,hi=50,400
-                            elseif key=="ManualAimTarget" or key=="MagicBodyLevel" then lo,hi=1,3 end
+                            local lo,hi=100,300
+                            if key=="ManualAimFOV" then lo,hi=10,200
+                            elseif key=="ManualAimDist" then lo,hi=50,800
+                            elseif key=="ManualAimTarget" then lo,hi=1,3 end
                             settings[key]=number(val,lo,hi,settings[key])
                         end
                     end
@@ -5903,49 +5221,37 @@ do
         end)
         return tonumber(now) or F.TimerClock
     end
-    -- Plain-data serializer for the extra settings (no code is ever loaded back).
-    local function g_vipserver_SaveValue(v)
-        if type(v)=="table" then
-            local parts={}
-            for k,val in pairs(v) do
-                local key
-                if type(k)=="number" then key="["..tostring(k).."]"
-                elseif type(k)=="string" and k:match("^[%a_][%w_]*$") then key=k
-                else key="["..string.format("%q",tostring(k)).."]" end
-                parts[#parts+1]=key.."="..g_vipserver_SaveValue(val)
-            end
-            return "{"..table.concat(parts,",").."}"
-        end
-        if type(v)=="boolean" then return v and "true" or "false" end
-        if type(v)=="number" then return tostring(v) end
-        return string.format("%q",tostring(v))
-    end
     F.Save=function(force)
         if not F.Dirty or not io or not io.open then return end
         local lines={"return {", "  IpadEnabled = "..tostring(_G.MWConfig.IpadView==true)..","}
-        for _,key in ipairs({"AimEnabled","WallEnabled","Aim2Enabled","MortarEnabled","IpadFOV","AimSpeed","AimTarget","WallVisible","WallOccluded","AimFOV","AimDist","EspRange","EspMaxTargets","KickAmount","AimScopePred","ManualAimSpeed","ManualAimFOV","ManualAimDist","ManualAimTarget","MagicBodyLevel"}) do lines[#lines+1]="  "..key.." = "..tostring(settings[key]).."," end
-        for _,key in ipairs({"AimVisCheck","AimIgKnock","AimIgBot","AimSniperScope","AimShotgun","WallSafeMode","KickControl","ManualAimIgBot","ManualAimIgKnock","ManualAimVisCheck","MagicBulletOnlyBody"}) do lines[#lines+1]="  "..key.." = "..tostring(settings[key]==true).."," end
-        for _,key in ipairs({"Name","Line","Health","Distance","EnemyCounter","GrenadeESP","GrenadeWarning"}) do lines[#lines+1]="  V1_"..key.." = "..tostring(_G.g_Botmater_ESPOptions[key]==true).."," end
-        for _,key in ipairs({"Name","Line","Box","Health","Distance","Skeleton","Counter","GrenadeESP","GrenadeWarning"}) do lines[#lines+1]="  V2_"..key.." = "..tostring(_G.g_vipserver_ESPOptions[key]==true).."," end
-        -- ESP master + the whole skins menu are saved with the same settings file.
-        lines[#lines+1]="  EspMaster = "..tostring(_G.g_vipserver_VIPShotESP and _G.g_vipserver_VIPShotESP.Enabled==true)..","
-        local skin=_G.g_vipserver_SkinConfig
-        if skin then
-            lines[#lines+1]="  SkinMaster = "..tostring(skin.Enabled==true)..","
-            lines[#lines+1]="  SkinSafeMode = "..tostring(skin.SafeMode~=false)..","
-            for _,key in ipairs({"Outfit","Weapon","Vehicle","Pet","KillMessage","DeadBox","OwnedOnly","Lobby"}) do
-                lines[#lines+1]="  Skin"..key.." = "..tostring(skin[key]==true)..","
-            end
-            lines[#lines+1]="  SkinSetIndex = "..tostring(tonumber(skin.SetIndex) or 1)..","
-            lines[#lines+1]="  SkinSliders = "..g_vipserver_SaveValue(skin.Sliders or {})..","
-            local overrides={}
-            for _,key in ipairs({"Suit","Bag","Helmet","Parachute","Weapon","Vehicle"}) do
-                if skin["Override_"..key]~=nil then overrides[key]=skin["Override_"..key] end
-            end
-            lines[#lines+1]="  SkinOverride = "..g_vipserver_SaveValue(overrides)..","
-            lines[#lines+1]="  SkinWeaponByBase = "..g_vipserver_SaveValue(skin.WeaponOverrideByBase or {})..","
-            lines[#lines+1]="  SkinVehicleByBase = "..g_vipserver_SaveValue(skin.VehicleOverrideByBase or {})..","
+        for _,key in ipairs({
+            "AimEnabled","WallEnabled","Aim2Enabled","MortarEnabled","IpadFOV",
+            "AimSpeed","AimTarget","WallVisible","WallOccluded","AimFOV",
+            "AimDist","EspRange","EspMaxTargets","KickAmount","AimScopePred",
+            "ManualAimSpeed","ManualAimFOV","ManualAimDist","ManualAimTarget"
+        }) do
+            lines[#lines+1]="  "..key.." = "..tostring(settings[key])..","
         end
+        for _,key in ipairs({
+            "AimVisCheck","AimIgKnock","AimIgBot","AimSniperScope","AimShotgun",
+            "WallSafeMode","KickControl","ManualAimIgBot","ManualAimIgKnock",
+            "ManualAimVisCheck"
+        }) do
+            lines[#lines+1]="  "..key.." = "..tostring(settings[key]==true)..","
+        end
+        for _,key in ipairs({
+            "Name","Line","Health","Distance","EnemyCounter","GrenadeESP","GrenadeWarning"
+        }) do
+            lines[#lines+1]="  V1_"..key.." = "..tostring(_G.g_Botmater_ESPOptions[key]==true)..","
+        end
+        for _,key in ipairs({
+            "Name","Line","Box","Health","Distance","Skeleton","Counter",
+            "GrenadeESP","GrenadeWarning"
+        }) do
+            lines[#lines+1]="  V2_"..key.." = "..tostring(_G.g_vipserver_ESPOptions[key]==true)..","
+        end
+        -- ESP master is saved with the same settings file.
+        lines[#lines+1]="  EspMaster = "..tostring(_G.g_vipserver_VIPShotESP and _G.g_vipserver_VIPShotESP.Enabled==true)..","
         lines[#lines+1]="}"
         local payload=table.concat(lines,"\n")
         local savePaths=F.SettingsReadPath and {F.SettingsReadPath} or paths
@@ -5973,9 +5279,10 @@ do
         pcall(g_vipserver_ApplyiPadView)
         F.MarkDirty()
     end
-    -- V9.9: ek hi jagah se saare aim knobs likhte hain. Manual ON ho to
-    -- per-mode (hip/ADS/sniper/shotgun) values, warna global Aim FOV/Speed/Dist.
-    -- Kick control: weapon ke shoot component par recoil fields ko dabata hai.
+    -- V9.9: all aim knobs are written from one place. When Manual is ON,
+    -- use the per-mode (hip/ADS/sniper/shotgun) values; otherwise use the
+    -- global Aim FOV/Speed/Dist. Kick control lowers the recoil fields on the
+    -- weapon's shoot component.
     F.SetKickControl=function(enabled)
         settings.KickControl=(enabled==true or enabled==1)
         if not settings.KickControl and _G.LunarKick then pcall(_G.LunarKick.Stop) end
@@ -5988,16 +5295,6 @@ do
         F.MarkDirty(true)
         return true
     end
-    F.SetAimSpeed=function(value)
-        local previousSpeed=settings.AimSpeed
-        settings.AimSpeed=number(value,100,120,100)
-        if settings.AimSpeed~=previousSpeed then
-            F.AimLastClock=nil;F.AimDue=0
-            if _G.XthrlenState then _G.XthrlenState.offPitch=0;_G.XthrlenState.offYaw=0 end
-        end
-        F.MarkDirty()
-    end
-    F.SetAimTarget=function(value) settings.AimTarget=number(value,1,3,1);F.MarkDirty(true) end
     -- V9.3: Aimbot V1 tuning. Every write lands on knobs the aim loop already
     -- reads (AimTouchHip*/Scope*/Sniper*), so a change is effective next frame.
     local function aimTouchField(suffix,value)
@@ -6007,13 +5304,26 @@ do
         data["AimTouchScope"..suffix]=value
         data["AimTouchSniper"..suffix]=value
     end
+    F.SetAimSpeed=function(value)
+        local previousSpeed=settings.AimSpeed
+        settings.AimSpeed=number(value,100,300,170)
+        if settings.AimSpeed~=previousSpeed then
+            aimTouchField("Speed",settings.AimSpeed)
+            F.AimLastClock=nil;F.AimDue=0
+            if _G.XthrlenState then _G.XthrlenState.offPitch=0;_G.XthrlenState.offYaw=0 end
+        end
+        F.MarkDirty()
+    end
+    F.SetAimTarget=function(value) settings.AimTarget=number(value,1,3,1);F.MarkDirty(true) end
     F.SetAimFOV=function(value)
-        settings.AimFOV=number(value,10,100,30)
+        settings.AimFOV=number(value,10,200,50)
+        aimTouchField("FOV",settings.AimFOV)
         F.AimLastClock=nil;F.AimDue=0
         F.MarkDirty(true)
     end
     F.SetAimDist=function(value)
-        settings.AimDist=number(value,50,400,120)
+        settings.AimDist=number(value,50,800,300)
+        aimTouchField("Dist",settings.AimDist)
         F.AimLastClock=nil;F.AimDue=0
         F.MarkDirty(true)
     end
@@ -6081,9 +5391,9 @@ do
         if F.Wake then F.Wake() end
         return true
     end
-    F.SetManualAimSpeed=function(value) settings.ManualAimSpeed=number(value,100,120,100);return manualDirty() end
-    F.SetManualAimFOV=function(value) settings.ManualAimFOV=number(value,10,100,30);return manualDirty() end
-    F.SetManualAimDist=function(value) settings.ManualAimDist=number(value,50,400,120);return manualDirty() end
+    F.SetManualAimSpeed=function(value) settings.ManualAimSpeed=number(value,100,300,170);return manualDirty() end
+    F.SetManualAimFOV=function(value) settings.ManualAimFOV=number(value,10,200,50);return manualDirty() end
+    F.SetManualAimDist=function(value) settings.ManualAimDist=number(value,50,800,200);return manualDirty() end
     F.SetManualAimTarget=function(value) settings.ManualAimTarget=number(value,1,3,1);return manualDirty() end
     F.SetManualAimIgBot=function(enabled) settings.ManualAimIgBot=enabled==true or enabled==1;return manualDirty() end
     F.SetManualAimIgKnock=function(enabled) settings.ManualAimIgKnock=enabled==true or enabled==1;return manualDirty() end
@@ -6173,222 +5483,6 @@ do
         if F.Mortar then F.Mortar.Due=0 end
         F.MarkDirty(true)
         if F.Wake then F.Wake() end
-    end
-
-    -- Magic Bullet: body-only hitbox scaling. Head, neck, thighs, calves and
-    -- feet are deliberately left at their original size. Only the shared
-    -- physics asset body bones (pelvis + spine) are enlarged, and every original
-    -- dimension is cached so disabling the switch restores the exact values.
-    F.Magic={Assets={},Marks=setmetatable({}, {__mode="k"}),Scale=(settings.MagicBodyLevel==1 and 1.5 or (settings.MagicBodyLevel==3 and 4.0 or 2.5)),Due=0}
-    local function magicFirstElem(array)
-        if not array then return nil end
-        local count=nil
-        pcall(function()
-            if type(array.Num)=="function" then count=array:Num()
-            elseif type(array)=="table" then count=#array end
-        end)
-        if not count or count<1 then return nil end
-        local elem=nil
-        pcall(function()
-            if type(array.Get)=="function" then elem=array:Get(0) else elem=array[1] end
-        end)
-        return elem
-    end
-    local function magicSetElem(array,elem)
-        if not array then return end
-        local ok=false
-        pcall(function()
-            if type(array.Set)=="function" then array:Set(0,elem);ok=true end
-        end)
-        if not ok then pcall(function() array[1]=elem end) end
-    end
-    local function magicCopyElem(elem)
-        local out={}
-        for _,key in ipairs({"X","Y","Z","Radius","Length"}) do
-            pcall(function()
-                local v=elem[key]
-                if tonumber(v) then out[key]=tonumber(v) end
-            end)
-        end
-        return out
-    end
-    local function magicApplyScale(elem,orig,scale)
-        for _,key in ipairs({"X","Y","Z","Radius","Length"}) do
-            if orig[key] then pcall(function() elem[key]=orig[key]*scale end) end
-        end
-    end
-    local function magicIsBodyBone(bone)
-        if bone:find("head",1,true) or bone:find("neck",1,true) then return false end
-        return bone:find("pelvis",1,true) or bone:find("spine",1,true) or false
-    end
-    local function magicRestoreAsset(name,entry)
-        if not entry or not entry.Asset then return end
-        local physics=entry.Asset
-        if g_vipserver_ESPValid(physics) and entry.Orig then
-            pcall(function()
-                local setups=physics.SkeletalBodySetups
-                if not setups then return end
-                local count=type(setups.Num)=="function" and setups:Num() or #setups
-                for i=1,math.min(count or 0,50) do
-                    local setup=type(setups.Get)=="function" and setups:Get(i-1) or setups[i]
-                    local bone=setup and string.lower(tostring(setup.BoneName)) or ""
-                    if setup and entry.Orig[bone] then
-                        local orig=entry.Orig[bone]
-                        local agg=setup.AggGeom
-                        local boxes=agg and agg.BoxElems or setup.BoxElems
-                        local spheres=agg and agg.SphereElems or setup.SphereElems
-                        local sphyls=agg and agg.SphylElems or setup.SphylElems
-                        local box=magicFirstElem(boxes)
-                        local sphere=magicFirstElem(spheres)
-                        local sphyl=magicFirstElem(sphyls)
-                        if box and orig.Box then magicApplyScale(box,orig.Box,1.0);magicSetElem(boxes,box) end
-                        if sphere and orig.Sphere then magicApplyScale(sphere,orig.Sphere,1.0);magicSetElem(spheres,sphere) end
-                        if sphyl and orig.Sphyl then magicApplyScale(sphyl,orig.Sphyl,1.0);magicSetElem(sphyls,sphyl) end
-                        if agg then
-                            agg.BoxElems=boxes;agg.SphereElems=spheres;agg.SphylElems=sphyls
-                            setup.AggGeom=agg
-                        else
-                            setup.BoxElems=boxes;setup.SphereElems=spheres;setup.SphylElems=sphyls
-                        end
-                    end
-                end
-            end)
-        end
-        entry.Hash="OFF"
-    end
-    local function magicApplyAsset(physics,name,hash)
-        local entry=F.Magic.Assets[name]
-        if entry and entry.Asset~=physics then
-            pcall(function() magicRestoreAsset(name,entry) end)
-            entry=nil
-        end
-        if entry and entry.Hash==hash then return entry end
-        if entry then pcall(function() magicRestoreAsset(name,entry) end) end
-        entry={Asset=physics,Orig=entry and entry.Orig or {},Hash=hash}
-        F.Magic.Assets[name]=entry
-        pcall(function()
-            local setups=physics.SkeletalBodySetups
-            if not setups then return end
-            local count=type(setups.Num)=="function" and setups:Num() or #setups
-            for i=1,math.min(count or 0,50) do
-                local setup=type(setups.Get)=="function" and setups:Get(i-1) or setups[i]
-                if setup then
-                    local bone=string.lower(tostring(setup.BoneName))
-                    if magicIsBodyBone(bone) then
-                        local orig=entry.Orig[bone]
-                        if not orig then orig={};entry.Orig[bone]=orig end
-                        local agg=setup.AggGeom
-                        local boxes=agg and agg.BoxElems or setup.BoxElems
-                        local spheres=agg and agg.SphereElems or setup.SphereElems
-                        local sphyls=agg and agg.SphylElems or setup.SphylElems
-                        local box=magicFirstElem(boxes)
-                        local sphere=magicFirstElem(spheres)
-                        local sphyl=magicFirstElem(sphyls)
-                        if box then
-                            if not orig.Box then orig.Box=magicCopyElem(box) end
-                            magicApplyScale(box,orig.Box,F.Magic.Scale);magicSetElem(boxes,box)
-                        end
-                        if sphere then
-                            if not orig.Sphere then orig.Sphere=magicCopyElem(sphere) end
-                            magicApplyScale(sphere,orig.Sphere,F.Magic.Scale);magicSetElem(spheres,sphere)
-                        end
-                        if sphyl then
-                            if not orig.Sphyl then orig.Sphyl=magicCopyElem(sphyl) end
-                            magicApplyScale(sphyl,orig.Sphyl,F.Magic.Scale);magicSetElem(sphyls,sphyl)
-                        end
-                        if agg then
-                            agg.BoxElems=boxes;agg.SphereElems=spheres;agg.SphylElems=sphyls
-                            setup.AggGeom=agg
-                        else
-                            setup.BoxElems=boxes;setup.SphereElems=spheres;setup.SphylElems=sphyls
-                        end
-                    end
-                end
-            end
-        end)
-        entry.Hash=hash
-        return entry
-    end
-    F.Magic.Stop=function()
-        for name,entry in pairs(F.Magic.Assets) do pcall(function() magicRestoreAsset(name,entry) end) end
-        F.Magic.Assets={}
-        F.Magic.Marks=setmetatable({}, {__mode="k"})
-        F.Magic.Due=0
-    end
-    F.Magic.Tick=function()
-        if not settings.MagicBulletOnlyBody then return end
-        local me=g_vipserver_ESPGetLocalCharacter()
-        if not g_vipserver_ESPValid(me) then return end
-        local chars={}
-        pcall(function()
-            if GameplayData and GameplayData.GetAllPlayerCharacters then
-                local list=GameplayData.GetAllPlayerCharacters() or {}
-                if type(list.Num)=="function" then
-                    for i=1,list:Num() do chars[#chars+1]=type(list.Get)=="function" and list:Get(i-1) or list[i] end
-                else
-                    for _,character in pairs(list) do chars[#chars+1]=character end
-                end
-            elseif GameplayData and GameplayData.GameCharacters then
-                for _,character in pairs(GameplayData.GameCharacters) do chars[#chars+1]=character end
-            end
-        end)
-        local hash="BODY_"..tostring(F.Magic.Scale)
-        local myTeam=g_vipserver_ESPGetTeamID(me)
-        for _,enemy in ipairs(chars) do
-            if g_vipserver_ESPValid(enemy) and enemy~=me then
-                local dead=false
-                pcall(function()
-                    if type(enemy.IsDead)=="function" then dead=enemy:IsDead()
-                    elseif enemy.bDead==true or enemy.bIsDead==true then dead=true
-                    elseif ESPFinishedLastBreath~=nil and enemy.HealthStatus==ESPFinishedLastBreath then dead=true end
-                end)
-                if not dead then
-                    local team=g_vipserver_ESPGetTeamID(enemy)
-                    local sameTeam=(myTeam~=nil and team~=nil and myTeam==team)
-                    if not sameTeam then
-                        pcall(function()
-                            local mesh=enemy.Mesh
-                            if not g_vipserver_ESPValid(mesh) and type(enemy.getAvatarComponent2)=="function" then mesh=enemy:getAvatarComponent2() end
-                            if not g_vipserver_ESPValid(mesh) then return end
-                            local physics=mesh.PhysicsAssetOverride
-                            if not g_vipserver_ESPValid(physics) and mesh.SkeletalMesh then physics=mesh.SkeletalMesh.PhysicsAsset end
-                            if not g_vipserver_ESPValid(physics) then return end
-                            local name="DefaultPhys"
-                            pcall(function() name=tostring(physics:GetName()) end)
-                            local mark=F.Magic.Marks[enemy]
-                            if not mark or mark.Hash~=hash or mark.Name~=name or not g_vipserver_ESPValid(mark.Mesh) then
-                                magicApplyAsset(physics,name,hash)
-                                if type(mesh.SetPhysicsAsset)=="function" then mesh:SetPhysicsAsset(physics) end
-                                mesh.PhysicsAssetOverride=physics
-                                F.Magic.Marks[enemy]={Hash=hash,Name=name,Mesh=mesh}
-                            end
-                        end)
-                    end
-                end
-            end
-        end
-    end
-    F.SetMagicBulletOnlyBody=function(enabled)
-        settings.MagicBulletOnlyBody=enabled==true or enabled==1
-        if not settings.MagicBulletOnlyBody then pcall(F.Magic.Stop) end
-        F.Magic.Due=0
-        F.MarkDirty(true)
-        if F.Wake then F.Wake() end
-        return true
-    end
-    F.SetMagicBodyLevel=function(value)
-        local level=number(value,1,3,2)
-        local scale=level==1 and 1.5 or (level==3 and 4.0 or 2.5)
-        if level~=settings.MagicBodyLevel then
-            settings.MagicBodyLevel=level
-            F.Magic.Scale=scale
-            -- Restore original hitboxes first; next tick reapplies the new scale.
-            pcall(F.Magic.Stop)
-        end
-        F.Magic.Due=0
-        F.MarkDirty(true)
-        if F.Wake then F.Wake() end
-        return true
     end
 
     F.RefreshWallSettings=function()
@@ -6611,7 +5705,7 @@ _G.XthrlenState.CustomTextData.AimTouchSGSpeed  = _G.LunarFeatures.Settings.AimS
 _G.XthrlenState.CustomTextData.AimTouchSGFOV    = math.max(40,_G.LunarFeatures.Settings.AimFOV)
 _G.XthrlenState.CustomTextData.AimTouchSGDist   = 30
 
--- V9.9: saved shotgun manual values (ya global defaults) apply karo.
+-- V9.9: apply the saved shotgun manual values (or the global defaults).
 if _G.LunarFeatures.Settings.AimShotgun
     and type(_G.LunarFeatures.ApplyManualAim)=="function" then
     pcall(_G.LunarFeatures.ApplyManualAim)
@@ -6666,33 +5760,33 @@ _G.AimTouch = function()
     local ok,err=pcall(function()
         local aimSettings=_G.LunarFeatures.Settings
         if not (_G.XthrlenConfig.AimTouchEnable or aimSettings.AimSniperScope==true or aimSettings.AimShotgun==true) then return end
-        
+
         local player = GameplayData.GetPlayerCharacter()
         if not (slua and slua.isValid and slua.isValid(player)) then return end
-        
+
         local pc = player:GetPlayerControllerSafety()
         if not (slua and slua.isValid and slua.isValid(pc)) then return end
-        
+
         local isFiring = player.bIsWeaponFiring
         local isADS = player.bIsGunADS
         -- Firing gate moved below weapon classification so the V9.4 idle modes
         -- (sniper scope / shotgun hipfire) can aim without ever firing a shot.
-        
+
         local weapon = player.WeaponManagerComponent and player.WeaponManagerComponent.CurrentWeaponReplicated
         if not weapon and type(player.GetCurrentShootWeapon) == "function" then
             weapon = player:GetCurrentShootWeapon()
         end
-        
+
         if _G.LunarFeatures.Settings.MortarEnabled and weapon and weapon.MortarState==2 then return end
         local isShotgun = false
         local isSniper = false
         local isMortar = false
         local currentAmmo = 1
-        
+
         if slua.isValid(weapon) then
             local wID = type(weapon.GetWeaponID) == "function" and weapon:GetWeaponID() or 0
             local wName = type(weapon.GetWeaponName) == "function" and weapon:GetWeaponName() or ""
-            
+
             local wLower=wName:lower()
             if (wID >= 1030000 and wID < 1040000)
                 or wName:find("S686") or wName:find("S1897") or wName:find("S12") or wName:find("DBS") or wName:find("M1014")
@@ -6700,13 +5794,17 @@ _G.AimTouch = function()
                 or wLower:find("shotgun") or wLower:find("shot_gun") or wLower:find("sawed") then
                 isShotgun = true
             end
-            if wName:find("Kar98") or wName:find("M24") or wName:find("AWM") or wName:find("Mosin") or wName:find("Win94") or wName:find("AMR") or wName:find("SKS") or wName:find("SLR") or wName:find("Mini") or wName:find("Mk14") or wName:find("QBU") or wName:find("Mk12") or wName:find("VSS") then
+            if wName:find("Kar98") or wName:find("M24") or wName:find("AWM")
+                or wName:find("Mosin") or wName:find("Win94") or wName:find("AMR")
+                or wName:find("SKS") or wName:find("SLR") or wName:find("Mini")
+                or wName:find("Mk14") or wName:find("QBU") or wName:find("Mk12")
+                or wName:find("VSS") then
                 isSniper = true
             end
             if wLower:find("mortar") or wLower:find("c\225\187\145i") then
                 isMortar = true
             end
-            
+
             if type(weapon.GetCurrentAmmo) == "function" then
                 currentAmmo = weapon:GetCurrentAmmo()
             elseif weapon.ShootWeaponComponent and type(weapon.ShootWeaponComponent.GetCurrentAmmo) == "function" then
@@ -6763,7 +5861,7 @@ _G.AimTouch = function()
         local useVisCheck = false
         local igKnock = false
         local igBot = false
-        local predVal = 0 
+        local predVal = 0
 
         if isMortar and _G.XthrlenConfig.AimTouchMortar then
             local isPlaced = false
@@ -6772,17 +5870,17 @@ _G.AimTouch = function()
             end)
             if not isPlaced then return end
 
-            cond = 2 
-            prioMode = 1  
-            boneIdx = 4 
-            speedVal = 100 
-            fovVal = _G.XthrlenState.CustomTextData.AimTouchMortarFOV or 360 
-            maxDistMeters = 2000 
-            useVisCheck = false 
+            cond = 2
+            prioMode = 1
+            boneIdx = 4
+            speedVal = 100
+            fovVal = _G.XthrlenState.CustomTextData.AimTouchMortarFOV or 360
+            maxDistMeters = 2000
+            useVisCheck = false
             igKnock = false
             igBot = false
-            predVal = _G.XthrlenState.CustomTextData.AimTouchMortarPred or 0 
-            
+            predVal = _G.XthrlenState.CustomTextData.AimTouchMortarPred or 0
+
         elseif isShotgun and _G.XthrlenConfig.AimTouchSG then
             cond = _G.XthrlenState.CustomTextData.AimTouchSGCond or 1
             if _G.XthrlenConfig.AimTouchSGAutoFire then cond = 2 end
@@ -6790,13 +5888,13 @@ _G.AimTouch = function()
             if cond == 1 and not isFiring then return end
             prioMode = _G.XthrlenState.CustomTextData.AimTouchSGPrio or 1
             boneIdx = _G.XthrlenState.CustomTextData.AimTouchSGBone or 2
-            speedVal = _G.XthrlenState.CustomTextData.AimTouchSGSpeed or 80
-            fovVal = _G.XthrlenState.CustomTextData.AimTouchSGFOV or 40
-            maxDistMeters = _G.XthrlenState.CustomTextData.AimTouchSGDist or 30
+            speedVal = _G.XthrlenState.CustomTextData.AimTouchSGSpeed or 170
+            fovVal = _G.XthrlenState.CustomTextData.AimTouchSGFOV or 50
+            maxDistMeters = _G.XthrlenState.CustomTextData.AimTouchSGDist or 200
             useVisCheck = _G.XthrlenConfig.AimTouchSGVisCheck
             igKnock = _G.XthrlenConfig.AimTouchSGIgKnock
             igBot = _G.XthrlenConfig.AimTouchSGIgBot
-            
+
         elseif isADS then
             if isSniper and _G.XthrlenConfig.AimTouchScopeSniper then
                 cond = _G.XthrlenState.CustomTextData.AimTouchSniperCond or 2
@@ -6804,9 +5902,9 @@ _G.AimTouch = function()
                 if cond == 1 and not isFiring then return end
                 prioMode = _G.XthrlenState.CustomTextData.AimTouchSniperPrio or 1
                 boneIdx = _G.XthrlenState.CustomTextData.AimTouchSniperBone or 1
-                speedVal = _G.XthrlenState.CustomTextData.AimTouchSniperSpeed or 30
-                fovVal = _G.XthrlenState.CustomTextData.AimTouchSniperFOV or 20
-                maxDistMeters = _G.XthrlenState.CustomTextData.AimTouchSniperDist or 400
+                speedVal = _G.XthrlenState.CustomTextData.AimTouchSniperSpeed or 170
+                fovVal = _G.XthrlenState.CustomTextData.AimTouchSniperFOV or 50
+                maxDistMeters = _G.XthrlenState.CustomTextData.AimTouchSniperDist or 800
                 useVisCheck = _G.XthrlenConfig.AimTouchSniperVisCheck
                 igKnock = _G.XthrlenConfig.AimTouchSniperIgKnock
                 igBot = _G.XthrlenConfig.AimTouchSniperIgBot
@@ -6816,9 +5914,9 @@ _G.AimTouch = function()
                 if cond == 1 and not isFiring then return end
                 prioMode = _G.XthrlenState.CustomTextData.AimTouchScopePrio or 1
                 boneIdx = 1
-                speedVal = _G.XthrlenState.CustomTextData.AimTouchScopeSpeed or 100
-                fovVal = _G.XthrlenState.CustomTextData.AimTouchScopeFOV or 30
-                maxDistMeters = _G.XthrlenState.CustomTextData.AimTouchScopeDist or 100
+                speedVal = _G.XthrlenState.CustomTextData.AimTouchScopeSpeed or 170
+                fovVal = _G.XthrlenState.CustomTextData.AimTouchScopeFOV or 50
+                maxDistMeters = _G.XthrlenState.CustomTextData.AimTouchScopeDist or 300
                 useVisCheck = _G.XthrlenConfig.AimTouchScopeVisCheck
                 igKnock = _G.XthrlenConfig.AimTouchScopeIgKnock
                 igBot = _G.XthrlenConfig.AimTouchScopeIgBot
@@ -6828,12 +5926,12 @@ _G.AimTouch = function()
             end
         else
             cond = _G.XthrlenState.CustomTextData.AimTouchHipCond or 1
-            if cond == 1 and not isFiring then return end 
+            if cond == 1 and not isFiring then return end
             prioMode = _G.XthrlenState.CustomTextData.AimTouchHipPrio or 1
             boneIdx = 1
-            speedVal = _G.XthrlenState.CustomTextData.AimTouchHipSpeed or 100
-            fovVal = _G.XthrlenState.CustomTextData.AimTouchHipFOV or 30
-            maxDistMeters = _G.XthrlenState.CustomTextData.AimTouchHipDist or 100
+            speedVal = _G.XthrlenState.CustomTextData.AimTouchHipSpeed or 170
+            fovVal = _G.XthrlenState.CustomTextData.AimTouchHipFOV or 50
+            maxDistMeters = _G.XthrlenState.CustomTextData.AimTouchHipDist or 300
             useVisCheck = _G.XthrlenConfig.AimTouchHipVisCheck
             igKnock = _G.XthrlenConfig.AimTouchHipIgKnock
             igBot = _G.XthrlenConfig.AimTouchHipIgBot
@@ -6853,31 +5951,31 @@ _G.AimTouch = function()
             if smoothIdle and enemies and #enemies>0 then _G.LunarAimTargetCache={time=aimClock,enemies=enemies,range=currentMaxDist} end
         end
         if not enemies or #enemies == 0 then return end
-        
+
         local FVector2D = AimV2
         local UGameplayStatics = AimGameplayStatics
         local KismetMathLibrary = AimMath
         if not FVector2D or not UGameplayStatics or not KismetMathLibrary then return end
-        
+
         local camManager = UGameplayStatics.GetPlayerCameraManager(pc, 0)
         if not slua.isValid(camManager) then return end
-        
+
         local camLoc = camManager:GetCameraLocation()
         if not camLoc then return end
-        
+
         local ui_util = AimUI
         if not ui_util then return end
-        
+
         local viewportSize = ui_util.GetViewportSize()
         if not viewportSize then return end
-        
+
         local centerX = viewportSize.X * 0.5
         local centerY = viewportSize.Y * 0.5
         local FOV_RADIUS = (fovVal / 100.0) * (viewportSize.X / 2.0)
-        
+
         local bestTarget = nil
-        local bestScore = 99999999 
-        
+        local bestScore = 99999999
+
         local selected=_G.LunarFeatures.Settings.AimTarget
         if aimSettings.AimShotgun and isShotgun then selected=aimSettings.ManualAimTarget end
         if sniperIdle then selected=1 end -- scope aim always locks the head
@@ -6909,15 +6007,15 @@ _G.AimTouch = function()
         for i, target in ipairs(enemies) do
             repeat
             if not slua.isValid(target) then break end
-            
+
             pcall(function()
                 if slua.isValid(target.Mesh) then
                     target.Mesh.MeshComponentUpdateFlag = 0
                 end
             end)
-            
+
             if igKnock and target.HealthStatus == 1 then break end
-            
+
             if igBot then
                 local tIsBot = false
                 if target.bIsAI == true or target.IsAI == true then tIsBot = true end
@@ -6925,7 +6023,7 @@ _G.AimTouch = function()
                 if slua.isValid(pState) and (pState.bIsABot or pState.bIsBot) then tIsBot = true end
                 if tIsBot then break end
             end
-            
+
             if useVisCheck then
                 local curTime = _G.LunarFeatures.Now()
                 local tId = type(target.GetUniqueID) == "function" and target:GetUniqueID() or tostring(target)
@@ -6937,7 +6035,7 @@ _G.AimTouch = function()
                 end
                 if _G.AimTouchVisCache[tId].hidden then break end
             end
-            
+
             local tPos = target.GetBonePos and target:GetBonePos(selBoneName, {X=0, Y=0, Z=0})
             if not tPos or (tPos.X == 0 and tPos.Y == 0 and tPos.Z == 0) then
                 if type(target.GetSocketLocation) == "function" then
@@ -6956,33 +6054,33 @@ _G.AimTouch = function()
                 end
             end
             if not tPos or (tPos.X == 0 and tPos.Y == 0 and tPos.Z == 0) then break end
-            
+
             local screen = FVector2D()
             local success,outScreen = pc:ProjectWorldLocationToScreen(tPos, screen, false)
             if outScreen then screen=outScreen end
             if not success or screen.X <= 0 or screen.Y <= 0 then break end
-            
+
             local dx = screen.X - centerX
             local dy = screen.Y - centerY
             local distScreen = math.sqrt(dx*dx + dy*dy)
-            
+
             if distScreen > FOV_RADIUS then break end
-            
+
             local currentScore = distScreen
             if prioMode == 2 then currentScore = player:GetDistanceTo(target)
             elseif prioMode == 3 then currentScore = target.Health or 100
-            elseif prioMode == 4 then 
+            elseif prioMode == 4 then
                 local hp = target.Health or 100
                 local maxhp = target.HealthMax or 100
                 if maxhp <= 0 then maxhp = 100 end
                 currentScore = hp / maxhp
             end
-            
+
             if currentScore < bestScore then
                 bestScore = currentScore
                 bestTarget = target
             end
-            
+
             until true
         end
 
@@ -6995,7 +6093,7 @@ _G.AimTouch = function()
                 return
             end
         end
-        
+
         local cache=_G.AimTouchVisCache
         local clock=_G.LunarFeatures.Now()
         if cache and (not _G.LunarFeatures.AimPruneDue or clock>=_G.LunarFeatures.AimPruneDue) then
@@ -7003,7 +6101,7 @@ _G.AimTouch = function()
             _G.LunarFeatures.AimPruneDue=clock+0.5
         end
         if not slua.isValid(bestTarget) then return end
-        
+
         local finalBonePos = bestTarget.GetBonePos and bestTarget:GetBonePos(selBoneName, {X=0, Y=0, Z=0})
         if not finalBonePos or (finalBonePos.X == 0 and finalBonePos.Y == 0 and finalBonePos.Z == 0) then
             if type(bestTarget.GetSocketLocation) == "function" then
@@ -7022,7 +6120,7 @@ _G.AimTouch = function()
             end
         end
         if not finalBonePos or (finalBonePos.X == 0 and finalBonePos.Y == 0 and finalBonePos.Z == 0) then return end
-        
+
         local tVelocity = nil
         pcall(function()
             if type(bestTarget.GetVelocity) == "function" then
@@ -7034,7 +6132,7 @@ _G.AimTouch = function()
             pcall(function()
                 if tVelocity and (tVelocity.X ~= 0 or tVelocity.Y ~= 0) then
                     local distToEnemy = player:GetDistanceTo(bestTarget) / 100.0
-                    local ToF = (distToEnemy / 800.0) * (predVal / 50.0) 
+                    local ToF = (distToEnemy / 800.0) * (predVal / 50.0)
                     finalBonePos.X = finalBonePos.X + (tVelocity.X * ToF)
                     finalBonePos.Y = finalBonePos.Y + (tVelocity.Y * ToF)
                 end
@@ -7066,7 +6164,7 @@ _G.AimTouch = function()
 
         local rot = KismetMathLibrary.FindLookAtRotation(camLoc, finalBonePos)
         if not rot then return end
-        
+
         local currentRot = pc:GetControlRotation()
         if not currentRot then return end
 
@@ -7093,8 +6191,9 @@ _G.AimTouch = function()
         dPitch=(dPitch+180)%360-180
         dYaw=(dYaw+180)%360-180
 
-        -- Displayed settings remain 100..120. The requested maximum applies
-        -- at most half the previous full correction; low settings are gentler.
+        -- Hardness slider: 100 is gentle, 300 is a near-instant lock. The value
+        -- is mapped through a curve so low settings stay usable while the top
+        -- end turns hard without per-tick jitter.
         local now=_G.LunarFeatures.Now()
         local previous=_G.LunarFeatures.AimLastClock
         -- V9.6: a stale gap (target lost for a while) must not turn into one
@@ -7105,16 +6204,17 @@ _G.AimTouch = function()
             if gap>=0.0005 and gap<=0.05 then dt=math.max(0.004,math.min(0.032,gap)) end
         end
         _G.LunarFeatures.AimLastClock=now
-        local normalized=(_G.LunarFeatures.Clamp(speedVal,100,120,100)-100)/20.0
-        local strength=0.02+0.48*normalized*normalized
-        local maxTurnRate=10.0+35.0*normalized
-        local alphaCap=0.5
+        local normalized=(_G.LunarFeatures.Clamp(speedVal,100,300,170)-100)/200.0
+        local strength=0.08+0.86*normalized^0.75
+        local maxTurnRate=18.0+650.0*normalized^1.1
+        local alphaCap=0.62+0.30*normalized
         if smoothIdle then
-            -- V9.6: fast but continuous. Moderate alpha + a turn-rate cap gives
-            -- a glide instead of a 15-degree jump every tick.
-            strength=0.46+0.18*normalized
-            maxTurnRate=850.0+220.0*normalized
-            alphaCap=0.62
+            -- Scope/sniper/shotgun idle: very high cap with a smooth ramp, so
+            -- the lock reads as hard but still glides instead of snapping one
+            -- huge jump every tick.
+            strength=0.55+0.45*normalized
+            maxTurnRate=900.0+1600.0*normalized
+            alphaCap=0.72+0.26*normalized
         end
         local alpha=math.min(alphaCap,1.0-(1.0-strength)^(dt/0.011))
 
@@ -7140,7 +6240,7 @@ _G.AimTouch = function()
             local lastY=state.aimVelY or 0
             local dvP,dvY=pitchStep-lastP,yawStep-lastY
             local dvLength=math.sqrt(dvP*dvP+dvY*dvY)
-            local dvLimit=26000.0*dt*dt
+            local dvLimit=60000.0*dt*dt
             -- Deceleration may be 4x faster. Without that the camera coasts past
             -- the head at high aim speed, which reads as a bounce.
             if math.sqrt(pitchStep*pitchStep+yawStep*yawStep)<math.sqrt(lastP*lastP+lastY*lastY) then
@@ -7163,13 +6263,12 @@ _G.AimTouch = function()
     if not ok then _G.LunarFeatures.Error("Aim",err) end
 end
 
-
-
 _G.LunarFeatures.Aim={Tick=_G.AimTouch}
 
--- V9.9: Kick control (recoil). Ye asli engine fields hain jo weapon ke shoot
--- component par recoil/deviation control karte hain. Amount 100 = minimum
--- kick (0.01), 0 = kuch nahi chhua. Disable/reload par original values wapas.
+-- V9.9: Kick control (recoil). These are the real engine fields that
+-- control recoil/deviation on the weapon's shoot component. Amount 100 =
+-- minimum kick (0.01); 0 = leave it untouched. Disable/reload restores the
+-- original values.
 local Kick={Records={},LastWeapon=nil,Applied=false,Target=0.01}
 local KICK_FIELDS={"RecoilKickADS"}
 _G.LunarKick=Kick
@@ -7215,7 +6314,7 @@ Kick.Tick=function(pawn)
     if Kick.LastWeapon and Kick.LastWeapon~=weapon then kickRestore() end
     Kick.LastWeapon=weapon
     local amount=math.max(0,math.min(100,tonumber(settings.KickAmount) or 100))
-    -- Amount 0 = feature off (recoil ko chhua hi nahi).
+    -- Amount 0 = feature off (recoil is left untouched).
     if amount<=0 then
         if Kick.LastWeapon or next(Kick.Records) then Kick.Stop() end
         return false
@@ -7286,9 +6385,9 @@ do
     end
     W.UpdateColors()
     W.SafeMode = F.Settings.WallSafeMode ~= false
-    -- V9.10: native call fail hone par Wall setting kabhi OFF nahi hoti.
-    -- Sirf us tick ko skip karte hain, notice dete hain. Safe mode pehle hi
-    -- static meshes skip karta hai taak errors kam aayein.
+    -- V9.10: a failed native call never turns the Wall setting OFF. We only
+    -- skip that tick and log a notice. Safe mode already skips static meshes,
+    -- which keeps errors low.
     W.LastErrorTick=-1
     W.PausedTill=0
     local function noteError(call,err)
@@ -7296,15 +6395,14 @@ do
         W.LastErrorTick=W.LastTick
         W.Errors=(W.Errors or 0)+1
         F.Error("Wall."..tostring(call),err)
-        -- Thode der ke liye tick roko (crash window se bachne ke liye), lekin
-        -- WallEnabled=true rakho taak menu button OFF na ho.
+        -- Pause ticking briefly to avoid the crash window, but keep
+        -- WallEnabled=true so the menu button does not turn itself OFF.
         W.PausedTill=W.LastTick+1.0
         if W.Errors>=40 and not W.SafeMode then
             W.SafeMode=true;W.LastTick=-999
         end
         if W.Errors>=140 and not W.Quarantine then
             W.Quarantine=true
-            -- F.Settings.WallEnabled=false   -- REMOVED: button khud band na ho
             _G.LunarWallNotice="Wall Hack native error. Safe mode ON, tick paused 2s. Toggle Wall Hack again."
             if F.MarkDirty then F.MarkDirty(true) end
             pcall(W.Stop)
@@ -7349,7 +6447,7 @@ do
         local isNew=W.Meshes[mesh]==nil
         if isNew and (W.Budget or 0)<=0 then return end
         -- In safe mode only components owned by this pawn are touched. Foreign
-        -- skinned cosmetics are what crashed in some game modes.
+        -- cosmetic meshes are what crashed in some game modes.
         if strict then
             local okOwner,owner=pcall(function() return mesh.GetOwner and mesh:GetOwner() end)
             if okOwner and owner~=nil and valid(owner) and owner~=pawn then return end
@@ -7384,7 +6482,7 @@ do
         me=me or g_vipserver_ESPGetLocalCharacter()
         pc=pc or g_vipserver_ESPGetController()
         if not valid(me) or not valid(pc) then W.Stop() return end
-        -- Error pause: native calls fail rahe hain, 2s tak tick mat chalao.
+        -- Error pause: native calls are failing; do not tick for 2s.
         if W.PausedTill and now<W.PausedTill then return end
         -- Death cam / spectator swap: meshes are being replaced here, so keep
         -- hands off until the next spawn instead of poking stale components.
@@ -7536,16 +6634,6 @@ end
 
 local COLOR_REAL_VIS_RED          = g_Botmater_ESPColor(1.00, 0.00, 0.00, 1.00)
 local COLOR_BOT_VIS_CYAN          = g_Botmater_ESPColor(0.10, 1.00, 1.00, 1.00)
-
-local COLOR_TEXT_WHITE            = g_Botmater_ESPColor(1.00, 1.00, 1.00, 1.00)
-local COLOR_TEXT_BLACK            = g_Botmater_ESPColor(0.00, 0.00, 0.00, 1.00)
-
-
-local CACHE_COUNTER_PLAYER_BG   = g_Botmater_ESPColor(0.07, 0.008, 0.008, 1.0)
-local CACHE_COUNTER_BOT_BG      = g_Botmater_ESPColor(0.008, 0.07, 0.07, 1.0)
-local CACHE_COUNTER_PLAYER_TEXT = g_Botmater_ESPColor(1.0,0.86,0.84,1.0)
-local CACHE_COUNTER_BOT_TEXT    = g_Botmater_ESPColor(0.82,1.0,1.0,1.0)
-
 
 local COLOR_HP = {
     RealText=g_Botmater_ESPColor(1.0,0.86,0.84,1.0),
@@ -8182,7 +7270,6 @@ local function g_Botmater_ESPUpdateNameTag(key, character, headScreen, footScree
         if ok then data.LastDistanceX=distX;data.LastDistanceY=distanceY end
     end
 
-
     if data.LastHealthVis~=showHealth then
         local ok=pcall(function()
             local visibility=showHealth and UEnums.ESlateVisibility.SelfHitTestInvisible or UEnums.ESlateVisibility.Collapsed
@@ -8696,7 +7783,15 @@ local function g_Botmater_ESPRenderActor(item,pc,opt,origin,now)
             if ok then line.ColorKey=colorKey end
         end
         local tag=state.Names[key]
-        local x,y=tag and tag.LineEndX or anchor.X,tag and tag.LineEndY or anchor.Y
+        local x,y=anchor.X,anchor.Y
+        -- Only use the name-box bottom-centre while the V1 tag is actually
+        -- refreshed this frame. A hidden tag keeps old LineEnd values, which
+        -- would make the tracer point at a stale screen position.
+        if (opt.Name or opt.Distance or opt.Health) and tag and tag.Visible~=false
+            and g_Botmater_ESPValid(tag.Widget)
+            and tag.LineEndX and tag.LineEndY then
+            x,y=tag.LineEndX,tag.LineEndY
+        end
         g_Botmater_ESPDrawLine(line,origin.X,origin.Y,x,y,
             ESPShared.SafeNumber(_G.g_Botmater_VIPShotESP.TracerThickness,1.0,0.1,12))
     elseif line then g_Botmater_ESPHide(line) end
@@ -9159,10 +8254,6 @@ do
             if not F.AuthLocked then
                 checked(F.V1.Reset,"V1.Lock");checked(F.Wall.Stop,"Wall.Lock")
                 checked(F.Aim2.Stop,"Aim2.Lock");checked(F.Mortar.Stop,"Mortar.Lock")
-                checked(F.Magic.Stop,"MagicBody.Lock")
-                if type(_G.g_vipserver_SkinReset)=="function" then
-                    checked(_G.g_vipserver_SkinReset,"Skin.Lock")
-                end
                 _G.XthrlenState.offPitch=0;_G.XthrlenState.offYaw=0;F.AimLastClock=nil
                 checked(g_vipserver_ApplyiPadView,"Ipad.Lock")
             end
@@ -9180,7 +8271,6 @@ do
             checked(F.Wall.Stop,"Wall.Reset")
             checked(F.Aim2.Stop,"Aim2.Reset")
             checked(F.Mortar.Stop,"Mortar.Reset")
-            checked(F.Magic.Stop,"MagicBody.Reset")
             if _G.LunarKick then checked(_G.LunarKick.Stop,"Kick.Reset") end
             F.Wall.ConsoleWorld=nil
             _G.AimTouchVisCache={}
@@ -9195,7 +8285,6 @@ do
         if not pc or not pawn then
             if F.Aim2.Player or next(F.Aim2.Records) then checked(F.Aim2.Stop,"Aim2.NoPlayer") end
             if F.Mortar.Player then checked(F.Mortar.Stop,"Mortar.NoPlayer") end
-            if next(F.Magic.Assets) then checked(F.Magic.Stop,"MagicBody.NoPlayer") end
             if _G.LunarKick and (_G.LunarKick.LastWeapon or next(_G.LunarKick.Records)) then checked(_G.LunarKick.Stop,"Kick.NoPlayer") end
             if not F.V1Disabled then checked(F.V1.Reset,"V1.NoPlayer") end
             F.V1Disabled=true
@@ -9228,14 +8317,6 @@ do
             F.Aim2RestoreDue=now+0.5
         end
         if F.Settings.MortarEnabled and (now>=F.Mortar.Due-0.000001 or (F.Mortar.LastTime and now<F.Mortar.LastTime)) then checked(F.Mortar.Tick,"Mortar.Tick") end
-        if F.Settings.MagicBulletOnlyBody then
-            if not F.Magic.Due or now>=F.Magic.Due-0.000001 then
-                checked(F.Magic.Tick,"MagicBody.Tick")
-                F.Magic.Due=now+0.20
-            end
-        elseif next(F.Magic.Assets) then
-            checked(F.Magic.Stop,"MagicBody.Stop")
-        end
 
         local aimRunning=F.Settings.AimEnabled or F.Settings.AimSniperScope==true or F.Settings.AimShotgun==true
         if aimRunning then
@@ -9250,8 +8331,8 @@ do
                 if not (pawn and pawn.bIsWeaponFiring) and not idleAim then F.AimLastClock=nil end
             end
         end
-        -- V9.9: kick control aimbot se alag chalta hai (aim off ho to bhi kaam
-        -- kare). 20 Hz kaafi hai; recoil fields hold karte hain.
+        -- V9.9: kick control runs independently of the aimbot (it still
+        -- works when aim is off). 20 Hz is enough; the recoil fields hold.
         if F.Settings.KickControl==true then
             if not F.KickDue or now>=F.KickDue-0.000001 then
                 checked(_G.LunarKick.Tick,"Kick.Tick",pawn)
@@ -9278,8 +8359,6 @@ do
         if F.Settings.Aim2Enabled then nextDelay=math.min(nextDelay,F.Aim2.NextInterval(now))
         elseif next(F.Aim2.Records) then due(F.Aim2RestoreDue) end
         if F.Settings.MortarEnabled then nextDelay=math.min(nextDelay,F.Mortar.NextInterval(now)) end
-        if F.Settings.MagicBulletOnlyBody then due(F.Magic.Due or now)
-        elseif next(F.Magic.Assets) then due(now) end
         if F.Settings.KickControl==true then due(F.KickDue or now) end
         if F.Settings.WallEnabled then due(F.Wall.LastTick+0.30);due(F.Wall.LastCleanup+F.Wall.CleanupInterval) end
         if _G.MWConfig.IpadView then due(F.IpadDue) end
@@ -9294,383 +8373,16 @@ do
         F.V1Due=0;F.AimDue=0
         if F.Aim2 then F.Aim2.Due=0 end
         if F.Mortar then F.Mortar.Due=0 end
-        if F.Magic then F.Magic.Due=0 end
         F.Wall.LastTick=-999
         local due=g_vipserver_ESPRunnerToken.Due
         if not due or due-g_vipserver_ESPNow()>0.002 then g_vipserver_ESPSchedule(0.001) end
     end
 end
 
-
--- Settings maintenance uses the working reference's native timer fallbacks.
-_G.VIP_Attachments = {
-    [1101004236]={1010042307,1010042306,1010042308,1010042304,1010042300,1010042305,1010042299,1010042298,1010042297,1010042296,1010042295,1010042294,0,1010042314,1010042309,1010042316,1010042317,1010042318,1010042310,1010042315,1010042319,0},
-    [1101001116]={1010011106,1010011107,1010011108,0,1010011109,1010011112,1010011105,1010011104,1010011103,0,1010011102,0,0,0,0,0,0,0,0,0,0,0},
-    [1101001128]={1010011232,1010011233,1010011234,1010011228,1010011227,1010011229,1010011226,1010011225,1010011224,1010011223,1010011222,0,0,0,0,0,0,0,0,0,0,0},
-    [1101001154]={1010011487,1010011488,1010011489,1010011493,1010011490,1010011494,1010011486,1010011485,1010011484,1010011483,1010011482,1010011497,0,0,0,0,0,0,0,0,1010011498,0},
-    [1101001174]={1010011667,1010011668,1010011669,1010011673,1010011670,1010011674,1010011666,1010011665,1010011664,1010011663,1010011662,0,0,0,0,0,0,0,0,0,0,0},
-    [1101001213]={1010012067,1010012068,1010012069,1010012072,1010012070,1010012073,1010012066,1010012065,1010012064,1010012063,1010012062,0,0,0,0,0,0,0,0,0,1010012074,0},
-    [1101001231]={1010012267,1010012268,1010012269,1010012273,1010012272,1010012274,1010012266,1010012265,1010012264,1010012263,1010012262,1010012075,0,0,0,0,0,0,0,0,1010012275,0},
-    [1101001242]={1010012357,1010012358,1010012359,1010012363,1010012362,1010012364,1010012356,1010012355,1010012354,1010012353,1010012352,1010012276,0,0,0,0,0,0,0,0,1010012365,0},
-    [1101001249]={1010012437,1010012438,1010012439,1010012443,1010012442,1010012444,1010012436,1010012435,1010012434,1010012433,1010012432,1010012366,0,0,0,0,0,0,0,0,1010012445,0},
-    [1101001256]={1010012588,1010012589,1010012590,1010012593,1010012592,1010012594,1010012587,1010012586,1010012585,1010012584,1010012583,1010012582,0,0,0,0,0,0,0,0,1010012595,0},
-    [1101001265]={1010012698,1010012699,1010012700,1010012703,1010012702,1010012704,1010012697,1010012696,1010012695,1010012694,1010012693,1010012692,0,0,0,0,0,0,0,0,1010012705,0},
-    [1101001276]={1010012698,1010012699,1010012700,1010012703,1010012702,1010012704,1010012697,1010012696,1010012695,1010012694,1010012693,1010012692,0,0,0,0,0,0,0,0,1010012705,0},
-    [1101002029]={1010020249,1010020250,1010020255,1010020247,1010020246,1010020248,1010020240,1010020239,1010020238,1010020237,1010020236,1010020235,0,0,0,0,0,0,0,1010020257,1010020256,1010020258},
-    [1101002056]={1010020519,0,0,1010020517,1010020516,1010020518,1010020500,1010020509,1010020508,1010020507,1010020506,1010020505,0,0,0,0,0,0,0,0,0,0},
-    [1101002081]={1010020768,1010020769,1010020770,1010020766,1010020760,1010020767,1010020759,1010020758,1010020757,1010020756,1010020755,1010020776,0,0,0,0,0,0,0,1010020775,1010020777,1010020778},
-    [1101003070]={1010030654,1010030653,1010030655,1010030649,1010030648,1010030650,1010030647,1010030646,1010030645,1010030644,1010030643,1010030642,0,1010030658,1010030656,1010030660,1010030662,1010030659,1010030657,0,1010030663,0},
-    [1101003080]={1010030754,1010030753,1010030755,1010030749,1010030748,1010030750,1010030747,1010030746,1010030745,1010030744,1010030743,1010030742,0,1010030758,1010030756,1010030760,1010030762,1010030759,1010030757,0,1010030763,0},
-    [1101003099]={1010030943,1010030944,1010030945,1010030939,1010030938,1010030942,1010030937,1010030936,1010030935,1010030934,1010030933,1010030932,0,1010030947,1010030946,1010030948,1010030949,1010030953,1010030952,0,1010030955,0},
-    [1101003119]={1010031139,1010031140,1010031142,1010031138,1010031137,1010031146,1010031136,1010031135,1010031134,1010031133,1010031132,0,0,1010031144,1010031143,0,0,0,1010031145,0,0,0},
-    [1101003146]={1010031229,1010031230,1010031237,1010031228,1010031227,1010031242,1010031226,1010031225,1010031224,1010031223,1010031222,0,0,1010031239,1010031238,0,0,0,1010031240,0,0,0},
-    [1101003167]={1010031609,1010031610,1010031613,1010031608,1010031607,1010031617,1010031606,1010031605,1010031604,1010031603,1010031602,1010031618,0,1010031615,1010031614,1010031620,1010031622,1010031619,1010031616,0,1010031623,0},
-    [1101003181]={1010031765,1010031764,1010031766,1010031759,1010031758,1010031763,1010031757,1010031756,1010031755,1010031754,1010031753,1010031752,0,1010031769,1010031767,1010031773,1010031774,1010031772,1010031768,0,1010031775,0},
-    [1101003195]={1010031912,1010031911,1010031913,1010031908,1010031907,1010031909,1010031906,1010031905,1010031904,1010031903,1010031902,1010031901,0,1010031916,1010031914,1010031918,1010031919,1010031917,1010031915,0,1010031921,0},
-    [1101003208]={1010032034,1010032033,1010032045,1010032029,1010032028,1010032032,1010032027,1010032026,1010032025,1010032024,1010032023,1010032022,0,1010032038,1010032036,1010032042,1010032043,1010032039,1010032037,0,1010032044,0},
-    [1101004046]={1010040474,1010040475,1010040476,1010040472,1010040471,1010040473,1010040470,1010040469,1010040468,1010040467,1010040466,1010040481,0,1010040479,1010040477,1010040482,1010040483,1010040484,1010040478,1010040480,1010040485,0},
-    [1101004062]={1010040578,1010040577,1010040579,1010040575,1010040570,1010040576,1010040569,1010040568,1010040567,1010040566,1010040565,1010040564,0,1010040585,1010040580,1010040587,1010040588,1010040589,1010040584,1010040586,1010040590,1010040594},
-    [1101004098]={1010040924,1010040926,1010040925,0,1010040937,1010040938,1010040935,1010040934,1010040929,1010040928,1010040927,0,0,1010040939,1010040945,0,0,0,1010040944,1010040936,0,0},
-    [1101004138]={1010041136,1010041137,1010041138,1010041134,1010041129,1010041135,1010041128,1010041127,1010041126,1010041125,1010041124,0,0,1010041145,1010041139,0,0,0,1010041144,1010041146,0,0},
-    [1101004163]={1010041570,1010041574,1010041575,1010041568,1010041567,1010041569,1010041566,1010041565,1010041564,1010041560,1010041554,0,0,1010041578,1010041576,0,0,0,1010041577,1010041579,0,0},
-    [1101004201]={1010041956,1010041957,1010041958,1010041950,1010041949,1010041955,1010041948,1010041947,1010041946,1010041945,1010041944,1010041967,0,1010041965,1010041959,0,0,0,1010041960,1010041966,0,0},
-    [1101004209]={1010042038,1010042037,1010042039,1010042035,1010042034,1010042036,1010042029,1010042028,1010042027,1010042026,1010042025,1010042024,0,1010042046,1010042044,1010042048,1010042049,1010042054,1010042045,1010042047,1010042055,0},
-    [1101004218]={1010042128,1010042127,1010042129,1010042125,1010042124,1010042126,1010042119,1010042118,1010042117,1010042116,1010042115,1010042114,0,1010042136,1010042134,1010042138,1010042139,1010042144,1010042135,1010042137,1010042145,0},
-    [1101004226]={1010042238,1010042237,1010042239,1010042235,1010042234,1010042236,1010042233,1010042232,1010042231,1010042219,1010042218,1010042217,0,1010042243,1010042241,1010042245,1010042246,1010042247,1010042242,1010042244,1010042248,0},
-    [1101004246]={1010042406,1010042407,1010042408,1010042404,1010042400,1010042405,1010042399,1010042398,1010042397,1010042396,1010042395,1010042394,0,1010042414,1010042409,1010042416,1010042417,1010042418,1010042410,1010042415,1010042419,1010042420},
-    [1101005038]={0,0,1010050327,1010050329,1010050328,1010050330,1010050326,1010050325,1010050324,1010050323,1010050322,1010050334,0,0,0,0,0,0,0,0,0,0},
-    [1101005052]={0,0,1010050467,1010050469,1010050468,1010050470,1010050466,1010050465,1010050464,1010050463,1010050462,1010050473,0,0,0,0,0,0,0,0,0,0},
-    [1101005098]={0,0,1010050928,1010050930,1010050929,1010050932,1010050927,1010050926,1010050925,1010050924,1010050923,1010050922,0,0,0,0,0,0,0,0,0,0},
-    [1101006062]={1010060573,1010060572,1010060574,1010060564,1010060563,1010060571,1010060562,1010060561,1010060554,1010060553,1010060552,1010060551,0,1010060583,1010060581,1010060591,1010060592,1010060584,1010060582,0,1010060593,0},
-    [1101006075]={1010060702,1010060701,1010060703,1010060698,1010060697,1010060699,1010060696,1010060695,1010060694,1010060693,1010060692,1010060691,0,1010060706,1010060704,1010060708,1010060709,1010060707,1010060705,0,1010060711,0},
-    [1101006085]={1010060796,1010060795,1010060797,1010060793,1010060789,1010060794,1010060788,1010060787,1010060786,1010060785,1010060784,1010060783,0,1010060800,1010060798,1010060804,1010060805,1010060803,1010060799,0,1010060806,0},
-    [1101007046]={1010070410,1010070413,1010070414,1010070408,1010070407,1010070409,1010070406,1010070405,1010070404,1010070403,1010070402,1010070418,0,1010070417,1010070415,1010070420,1010070422,1010070419,1010070416,0,1010070423,0},
-    [1101007062]={1010070579,1010070578,1010070581,1010070576,1010070575,1010070577,1010070574,1010070573,1010070572,1010070571,1010070569,1010070568,0,1010070584,1010070582,1010070585,1010070586,1010070587,1010070583,0,1010070588,0},
-    [1101007071]={1010070663,1010070662,1010070664,1010070659,1010070658,1010070660,1010070657,1010070656,1010070655,1010070654,1010070653,1010070652,0,1010070667,1010070665,1010070668,1010070669,1010070670,1010070666,0,1010070672,0},
-    [1101008051]={1010080463,1010080464,1010080465,1010080459,1010080458,1010080462,1010080457,1010080456,1010080455,1010080454,1010080453,1010080452,0,1010080467,1010080466,1010080468,1010080469,1010080473,1010080472,0,1010080475,0},
-    [1101008061]={1010080563,1010080564,1010080565,1010080559,1010080558,1010080562,1010080557,1010080556,1010080555,1010080554,1010080553,0,0,1010080567,1010080566,0,0,0,1010080572,0,0,0},
-    [1101008070]={1010080609,1010080612,1010080613,1010080608,1010080607,1010080617,1010080606,1010080605,1010080604,1010080603,1010080602,0,0,1010080615,1010080614,0,0,0,1010080616,0,0,0},
-    [1101008081]={1010080740,1010080743,1010080745,1010080738,1010080737,1010080739,1010080736,1010080735,1010080734,1010080733,1010080732,1010080748,0,1010080747,1010080746,1010080750,1010080752,1010080749,1010080744,0,1010080753,0},
-    [1101008104]={1010080980,1010080982,1010080984,1010080978,1010080977,1010080979,1010080976,1010080975,1010080974,1010080973,1010080972,1010080992,0,1010080986,1010080985,1010080989,1010080987,1010080993,1010080983,0,1010080988,0},
-    [1101008116]={1010081110,1010081112,1010081114,1010081108,1010081107,1010081109,1010081106,1010081105,1010081104,1010081103,1010081102,0,0,1010081116,1010081115,0,0,0,1010081113,0,0,0},
-    [1101008126]={1010081210,1010081225,1010081226,1010081208,1010081207,1010081209,1010081206,1010081205,1010081204,1010081203,1010081202,1010081218,0,1010081217,1010081216,1010081219,1010081220,1010081222,1010081214,1010081228,1010081227,1010081229},
-    [1101008136]={1010081314,1010081315,1010081316,1010081312,1010081308,1010081313,1010081307,1010081306,1010081305,1010081304,1010081303,1010081302,0,1010081318,1010081317,1010081322,1010081323,1010081325,1010081324,0,1010081326,0},
-    [1101008146]={1010081401,1010081402,1010081403,1010081398,1010081397,1010081399,1010081396,1010081395,1010081394,1010081393,1010081392,1010081391,0,1010081405,1010081404,1010081406,1010081407,1010081409,1010081408,0,1010081411,0},
-    [1101008154]={1010081531,1010081532,1010081533,1010081528,1010081527,1010081529,1010081526,1010081525,1010081524,1010081523,1010081522,1010081521,0,1010081541,1010081534,1010081542,1010081543,1010081545,1010081544,0,1010081546,0},
-    [1101008163]={1010081582,1010081583,1010081584,1010081579,1010081578,1010081580,1010081577,1010081576,1010081575,1010081574,1010081573,1010081572,0,1010081586,1010081585,1010081587,1010081588,1010081590,1010081589,0,1010081592,0},
-    [1101012033]={1010120284,1010120285,1010120286,1010120280,1010120279,1010120283,1010120278,1010120277,1010120276,1010120275,1010120274,1010120273,0,0,0,0,0,0,0,0,1010120287,0},
-    [1101100012]={1011000066,1011000067,1011000068,0,0,0,1011000058,1011000057,1011000056,1011000055,1011000054,1011000053,0,0,0,0,0,0,0,0,1011000073,0},
-    [1101102007]={1011010025,1011010024,1011010026,1011010020,1011010019,1011010023,1011010018,1011010017,1011010016,1011010015,1011010014,1011010013,0,0,0,0,0,0,0,0,1011010027,0},
-    [1101102017]={1011020027,1011020028,1011020029,1011020025,1011020024,1011020026,1011020019,1011020018,1011020017,1011020016,1011020015,1011020014,0,1011020036,1011020034,1011020038,1011020039,1011020044,1011020035,1011020037,1011020045,1011020047},
-    [1101102025]={1011020127,1011020128,1011020129,1011020125,1011020124,1011020126,1011020119,1011020118,1011020117,1011020116,1011020115,1011020114,0,1011020136,1011020134,1011020138,1011020139,1011020144,1011020135,1011020137,1011020145,0},
-    [1101102041]={1011020214,1011020215,1011020216,1011020212,1011020211,1011020213,1011020209,1011020208,1011020207,1011020206,1011020205,1011020204,0,1011020219,1011020217,1011020222,1011020223,1011020224,1011020218,1011020221,1011020225,1011020229},
-    [1101102049]={1011020356,1011020357,1011020358,1011020354,1011020350,1011020355,1011020349,1011020348,1011020347,1011020346,1011020345,1011020344,0,1011020364,1011020359,1011020366,1011020367,1011020368,1011020360,1011020365,1011020369,1011020370},
-    [1101101007]={1011020436,1011020437,1011020438,1011020434,1011020430,1011020435,1011020429,1011020428,1011020427,1011020426,1011020425,1011020424,0,1011020444,1011020439,1011020446,1011020447,1011020448,1011020440,1011020445,1011020449,1011020450},
-    [1102001120]={1020011137,1020011138,1020011139,1020011135,1020011134,1020011136,1020011133,1020011132,0,0,0,0,0,0,0,0,0,0,0,1020011142,0,0},
-    [1102001130]={1020011247,1020011248,1020011249,1020011245,1020011244,1020011246,1020011243,1020011242,0,0,0,0,0,0,0,0,0,0,0,1020011250,0,0},
-    [1102002043]={1020020372,1020020374,1020020373,1020020383,1020020380,1020020384,1020020379,1020020378,1020020377,1020020376,1020020375,1020020388,0,1020020385,1020020387,0,0,0,1020020386,0,0,0},
-    [1102002061]={1020020552,1020020554,1020020553,1020020563,1020020562,1020020564,1020020559,1020020558,1020020557,1020020556,1020020555,1020020578,0,1020020565,1020020567,1020020573,1020020574,1020020572,1020020566,0,1020020569,0},
-    [1102002136]={1020021314,1020021313,1020021315,1020021309,1020021308,1020021312,1020021307,1020021306,1020021305,1020021304,1020021303,1020021302,0,1020021318,1020021316,1020021323,1020021324,1020021322,1020021317,0,1020021325,0},
-    [1102002424]={1020024193,1020024192,1020024194,1020024189,1020024188,1020024190,1020024187,1020024186,1020024185,1020024184,1020024183,1020024182,0,1020024197,1020024195,1020024199,1020024200,1020024198,1020024196,0,1020024202,0},
-    [1102003080]={1020030755,1020030756,1020030758,0,1020030749,1020030754,1020030748,1020030747,1020030746,1020030745,1020030744,1020030764,0,1020030760,0,1020030759,1020030757,0,0,1020030765,0,0},
-    [1102003100]={1020030956,1020030957,1020030958,1020030954,1020030950,1020030955,1020030949,1020030948,1020030947,1020030946,1020030945,1020030944,0,1020030964,0,1020030960,1020030959,1020030965,0,1020030967,1020030966,1020030968},
-    [1102005064]={1020050588,1020050589,1020050590,0,0,0,1020050587,1020050586,1020050585,1020050584,1020050583,1020050582,0,0,0,0,0,0,0,0,1020050592,0},
-    [1103001101]={1030010954,1030010955,1030010956,0,0,0,0,0,0,0,1030010953,1030010952,1030010951,0,0,0,0,0,0,1030010957,0,1030010958},
-    [1103001146]={1030011344,1030011345,1030011346,0,0,0,0,0,0,0,1030011343,1030011342,1030011341,0,0,0,0,0,0,1030011347,0,1030011348},
-    [1103001154]={1030011484,1030011485,1030011486,0,0,0,0,0,0,0,1030011483,1030011482,1030011481,0,0,0,0,0,0,1030011487,0,1030011488},
-    [1103001179]={1030011738,1030011739,1030011741,0,0,0,1030011737,1030011736,1030011735,1030011734,1030011733,1030011732,1030011731,0,0,0,0,0,0,1030011742,1030011743,1030011744},
-    [1103001191]={1030011858,1030011859,1030011861,0,0,0,1030011857,1030011856,1030011855,1030011854,1030011853,1030011852,1030011851,0,0,0,0,0,0,1030011862,1030011863,1030011864},
-    [1103001202]={1030011948,1030011949,1030011950,0,0,0,1030011947,1030011946,1030011945,1030011944,1030011943,1030011942,1030011941,0,0,0,0,0,0,1030011951,1030011952,1030011953},
-    [1103002030]={1030020245,1030020246,1030020247,1030020252,1030020249,1030020253,1030020258,1030020257,1030020256,1030020255,1030020244,1030020243,1030020242,0,0,0,0,0,0,1030020248,0,0},
-    [1103002059]={1030020544,1030020545,1030020546,1030020542,1030020539,1030020543,1030020538,1030020537,1030020536,1030020535,1030020534,1030020533,1030020532,0,0,0,0,0,0,1030020547,1030020548,0},
-    [1103002087]={1030020824,1030020825,1030020826,0,0,0,1030020818,1030020817,1030020816,1030020815,1030020814,1030020813,1030020812,0,0,0,0,0,0,1030020827,1030020828,0},
-    [1103002106]={1030021009,1030021010,1030021012,1030021015,1030021014,1030021016,1030021008,1030021007,1030021006,1030021005,1030021004,1030021003,1030021002,0,0,0,0,0,0,1030021013,1030021017,0},
-    [1103002113]={1030021079,1030021080,1030021082,1030021085,1030021084,1030021086,1030021078,1030021077,1030021076,1030021075,1030021074,1030021073,1030021072,0,0,0,0,0,0,1030021083,1030021087,0},
-    [1103003022]={1030030165,1030030166,1030030167,1030030172,1030030169,1030030173,0,0,0,0,1030030164,1030030163,1030030162,0,0,0,0,0,0,0,0,0},
-    [1103003030]={1030030256,1030030257,1030030258,1030030254,1030030253,1030030255,1030030248,1030030247,1030030246,1030030245,1030030244,1030030243,1030030242,0,0,0,0,0,0,1030030259,1030030249,0},
-    [1103003042]={1030030374,1030030375,1030030376,1030030372,1030030369,1030030373,0,0,0,0,1030030364,1030030363,1030030362,0,0,0,0,0,0,1030030377,0,0},
-    [1103003051]={1030030458,1030030459,1030030460,1030030456,1030030455,1030030457,0,0,0,0,1030030454,1030030453,1030030452,0,0,0,0,0,0,1030030463,0,0},
-    [1103003062]={1030030568,1030030569,1030030570,1030030566,1030030565,1030030567,0,0,0,0,1030030564,1030030563,1030030562,0,0,0,0,0,0,1030030572,0,0},
-    [1103003079]={1030030744,1030030745,1030030746,1030030742,1030030740,1030030743,1030030738,1030030737,1030030736,1030030735,1030030734,1030030733,1030030732,0,0,0,0,0,0,1030030747,1030030739,0},
-    [1103003087]={1030030825,1030030826,1030030827,1030030823,1030030824,1030030824,1030030818,1030030817,1030030816,1030030815,1030030814,1030030813,1030030812,0,0,0,0,0,0,1030030828,1030030819,0},
-    [1103004037]={1030040315,1030040316,1030040317,1030040325,1030040324,1030040323,0,0,0,0,1030040314,1030040313,1030040312,1030040327,1030040326,0,0,0,1030040328,1030040329,0,0},
-    [1103006030]={1030060245,1030060246,1030060247,0,1030060253,1030060252,0,0,0,0,1030060244,1030060243,1030060242,0,0,0,0,0,0,0,0,0},
-    [1103007028]={1030070233,1030070234,1030070235,1030070226,1030070225,1030070227,1030070218,1030070217,1030070216,1030070215,1030070214,1030070213,1030070212,0,0,0,0,0,0,1030070236,1030070219,0},
-    [1103012010]={0,0,0,0,0,0,1030120038,1030120037,1030120036,1030120035,1030120034,1030120033,1030120032,0,0,0,0,0,0,0,0,0},
-    [1103012019]={0,0,0,0,0,0,1030120138,1030120137,1030120136,1030120135,1030120134,1030120133,1030120132,0,0,0,0,0,0,0,0,0},
-    [1103012031]={0,0,0,0,0,0,1030120258,1030120257,1030120256,1030120255,1030120254,1030120253,1030120252,0,0,0,0,0,0,0,0,0},
-    [1103012039]={0,0,0,0,0,0,1030120339,1030120338,1030120337,1030120336,1030120335,1030120334,1030120333,0,0,0,0,0,0,0,0,0},
-    [1103102007]={1031020026,1031020027,1031020028,1031020024,1031020023,1031020025,1031020019,1031020018,1031020017,1031020016,1031020015,1031020014,1031020013,0,0,0,0,0,0,1031020029,0,0},
-    [1105001034]={0,0,0,0,1050010287,1050010289,1050010286,1050010285,1050010284,1050010283,1050010282,0,0,0,0,0,0,0,0,1050010292,0,0},
-    [1105001048]={0,0,0,1050010429,1050010428,1050010434,1050010427,1050010426,1050010425,1050010424,1050010423,0,0,0,0,0,0,0,0,1050010435,0,1050010436},
-    [1105001069]={0,0,0,1050010639,1050010638,1050010640,1050010637,1050010636,1050010635,1050010634,1050010633,1050010645,0,0,0,0,0,0,0,1050010643,1050010646,1050010644},
-    [1105002091]={0,0,0,0,0,0,1050020847,1050020846,1050020845,1050020844,1050020843,1050020842,0,0,0,0,0,0,0,0,0,1050020848},
-    [1105010019]={0,0,0,0,0,0,1050100144,1050100143,1050100142,1050100141,1050100139,1050100138,0,0,0,0,0,0,0,0,0,0}
-}
-
-_G.BaseAttachToIndex = {
-    [201010]=1, [201005]=1, [201004]=1, [201009]=2, [201003]=2, [201002]=2, 
-    [201011]=3, [201007]=3, [201006]=3, [204012]=4, [204005]=4, [204008]=4, 
-    [204011]=5, [204004]=5, [204007]=5, [204013]=6, [204006]=6, [204009]=6, 
-    [203001]=7, [203002]=8, [203003]=9, [203014]=10, [203004]=11, [203015]=12, [203005]=13, 
-    [202002]=14, [202001]=15, [202004]=16, [202005]=17, [202007]=18, [202006]=19, 
-    [205002]=20, [205003]=20, [205001]=20, [203018]=21, [204014]=22 
-}
-
-_G.VipAttachToIndex = {}
-for skinId, attachList in pairs(_G.VIP_Attachments) do
-    for index, attachId in ipairs(attachList) do
-        if attachId > 0 then
-            _G.VipAttachToIndex[attachId] = index
-        end
-    end
-end
-
-_G.WeaponSkinMap = _G.WeaponSkinMap or {}
-_G.VehicleSkinMap = _G.VehicleSkinMap or {}
-_G.OutfitMap = _G.OutfitMap or {}
-_G.skinIdCache = _G.skinIdCache or {}
-_G.skinIdCache2 = _G.skinIdCache2 or {}
-
-_G.OutfitSkins = {
-    Suit = {403003,1407906,1407921,1406388,1406387,1406386,1407142,1407550,1406638,1406872,1406971,1407103,1407512,1407391,1407285,1407330,1407329,1407286,1407285,1407277,1407276,1407275,1407225,1407224,1407259,1407161,1407160,1407107,1407106,1407079,1407048,1406977,1406976,1406898,1400569,1404000,1404049,1400119,1400117,1406060,1406891,1400687,1405160,1405145,1405436,1405435,1405434,1405064,1405207,1406398,1407812,1405132,1407856,1405121,1406889,1407278,1407279,1407381,1407380,1407916,1406469,1405870,1407140,1407141,1406385,1406140,1400782,1407392,1407318,1407317,1407404,1407402,1407401,1407387,1404434,1404437,1404440,1404448,1400324,1400708,1404043,1404048,1405953,1400101,1404153,1407440,1407441,1407522},
-    Bag = {
-        {501001, 501002, 501003}, {1501001174, 1501002174, 1501003174}, {1501001220, 1501002220, 1501003220},
-        {1501001051, 1501002051, 1501003051}, {1501001443, 1501002443, 1501003443}, {1501001265, 1501002265, 1501003265},
-        {1501001321, 1501002321, 1501003321}, {1501001277, 1501002277, 1501003277}, {1501001550, 1501002550, 1501003550},
-        {1501001592, 1501002592, 1501003592}, {1501001608, 1501002608, 1501003608}, {1501001024, 1501002024, 1501003024},
-        {1501001019, 1501002019, 1501003019}, {1501001179, 1501002179, 1501003179}, {1501001194, 1501002194, 1501003194},
-        {1501001346, 1501002346, 1501003346}, {1501001057, 1501002057, 1501003057}
-    },
-    Helmet = {
-        {502001, 502002, 502003}, {1502001014, 1502002014, 1502003014}, {1502001349, 1502002349, 1502003349},
-        {1502001012, 1502002012, 1502003012}, {1502001009, 1502002009, 1502003009}, {1502001397, 1502002397, 1502003397},
-        {1502001390, 1502002390, 1502003390}, {1502001381, 1502002381, 1502003381}, {1502001358, 1502002358, 1502003358},
-        {1502001350, 1502002350, 1502003350}, {1502001342, 1502002342, 1502003342},
- {1502001058, 1502002058, 1502003058}
-        
-    },
-    Pet = {50000,50001,50002,50003,50004,50005,50006,50021,50022,50038,50039,50040}
-}
-
-_G.skinIdMappings = {
-    [101004]={101004, 1101004246,1101004226,1101004236,1101004062,1101004078,1101004086,1101004201,1101004218,1101004046},
-    [101001]={101001,1101001276,1101001265,1101001213,1101001172,1101001127,1101001230,1101001241},                    
-    [101003]={101003,1101003227,1103003208,1101003195,1101003187,1101003098,1101003166,1101003218},                                             
-    [101008]={101008,1101008146,1101008154,1101008079,1101008126,1101008104,1101008146,1101008061,1101008116},                    
-    [101006]={101006,1101006085,1101006061,1101006074,1101006043,1101006032,1101006084},
-    [101012]={101012,1101012033},
-    [101007]={101007,1101007062,1101007071},
-    [102002]={102002,1102002136,1102002043,1102002061,1102002424,1102002438},      
-    [101101]={101101, 1101101007},
-    [101102]={101102, 1101102041},
-    [102001]={102001, 1102001120},
-    [102003]={102003, 1102003100},
-    [101005]={101005, 1101005098},
-    [103001]={103001, 1103001202,1103001191},
-    [103002]={103002, 1103002106},
-    [103003]={103003, 1103003042,1103003062,1103003099},
-    [103012]={103012, 1103012039,1103012010},
-    [104003]={104003, 1104003037},
-    [104004]={104004, 1104004035, 1104004041}
-}
-
-_G.VehicleSkins = { 
-    [1961001] = { 1961007, 1961149, 1961069, 1961013, 1961014, 1961015, 1961016, 1961017, 1961018, 1961020, 1961021, 1961024, 1961025, 1961029, 1961030, 1961031, 1961032, 1961033, 1961034, 1961035, 1961036, 1961037, 1961038, 1961039, 1961040, 1961041, 1961042, 1961043, 1961044, 1961045, 1961046, 1961047, 1961048, 1961049, 1961050, 1961051, 1961052, 1961053, 1961054, 1961055, 1961056, 1961057, 1961058, 1961059, 1961060, 1961061, 1961062, 1961063, 1961064, 1961065, 1961066, 1961067, 1961068,1961136, 1961137, 1961138, 1961139, 1961140, 1961141, 1961142, 1961143, 1961144, 1961145, 1961147, 1961148, 1961010, 1961150, 1961151, 1961152, 1961153 },
-    [1903001] = { 1903005, 1903006, 1903007, 1903008, 1903011, 1903012, 1903013, 1903014, 1903015, 1903016, 1903017, 1903018, 1903019, 1903020, 1903021, 1903022, 1903023, 1903024, 1903029, 1903030, 1903031, 1903032, 1903033, 1903034, 1903035, 1903036, 1903037, 1903039, 1903040, 1903041, 1903042, 1903043, 1903044, 1903045, 1903046, 1903051, 1903052, 1903053, 1903054, 1903055, 1903056, 1903057, 1903058, 1903059, 1903060, 1903061, 1903062, 1903063, 1903066, 1903067, 1903068, 1903069, 1903070, 1903071, 1903072, 1903073, 1903074, 1903075, 1903076, 1903079, 1903080, 1903081, 1903082, 1903084, 1903085, 1903086, 1903087, 1903088, 1903089, 1903090, 1903189, 1903190, 1903191, 1903192, 1903193, 1903194, 1903195, 1903196, 1903197, 1903198, 1903199, 1903200, 1903201, 1903202, 1903203, 1903204, 1903205, 1903206, 1903207, 1903208, 1903209, 1903210, 1903211, 1903212, 1903213, 1903214, 1903215, 1903216, 1903217, 1903218, 1903219, 1903220, 1903221, 1903222, 1903223, 1903225, 1903226, 1903227, 1903228 }, 
-    [1915001] = { 1915002, 1915003, 1915007, 1915005, 1915006, 1915008, 1915009, 1915010, 1915011, 1915012, 1915013, 1915014, 1915015, 1915016, 1915017, 1915018, 1915019, 1915020, 1915021, 1915022, 1915023, 1915024, 1915025, 1915026, 1915027, 1915099 },          
-    [1908001] = { 1908002, 1908003, 1908094, 1908006, 1908007, 1908008, 1908009, 1908010, 1908011, 1908012, 1908013, 1908015, 1908016, 1908017, 1908018, 1908019, 1908021, 1908023, 1908030, 1908031, 1908032, 1908033, 1908034, 1908035, 1908036, 1908037, 1908039, 1908040, 1908041, 1908043, 1908047, 1908049, 1908050, 1908051, 1908052, 1908053, 1908054, 1908055, 1908056, 1908057, 1908059, 1908060, 1908061, 1908062, 1908063, 1908064, 1908066, 1908067, 1908068, 1908069, 1908070, 1908075, 1908076, 1908077, 1908078, 1908080, 1908081, 1908082, 1908083, 1908084, 1908085, 1908086, 1908087, 1908088, 1908089, 1908091, 1908095, 1908096, 1908097, 1908098, 1908099, 1908100, 1908101, 1908102, 1908104, 1908105, 1908106, 1908107, 1908108, 1908109, 1908110, 1908111, 1908112, 1908188, 1908189 },   
-    [1907001] = { 1907007, 1907008, 1907010, 1907011, 1907012, 1907013, 1907014, 1907016, 1907018, 1907019, 1907021, 1907022, 1907023, 1907025, 1907026, 1907027, 1907028, 1907029, 1907030, 1907032, 1907033, 1907034, 1907035, 1907036, 1907037, 1907038, 1907040, 1907041, 1907043, 1907044, 1907045, 1907046, 1907047, 1907048, 1907049, 1907050, 1907051, 1907052, 1907053, 1907054, 1907055, 1907056, 1907058, 1907059, 1907060, 1907061, 1907062, 1907063, 1907064, 1907065, 1907066, 1907067, 1907068, 1907069, 1907070, 1907071, 1907072, 1907073, 1907074 }
-}
-_G.CustSlotType = { ClothesEquipemtSlot=5, BackpackEquipemtSlot=8, HelmetEquipemtSlot=9, ParachuteEquipemtSlot=11, GlideEquipemtSlot=15 }
-
-local function DownloadGameItem(id)
-    local puffer_manager = require('client.slua.logic.download.puffer.puffer_manager')
-    local puffer_const = require('client.slua.logic.download.puffer_const')
-    if puffer_manager and puffer_const and puffer_manager.GetState(puffer_const.ENUM_DownloadType.ODPTD, {id}) ~= puffer_const.ENUM_DownloadState.Done then
-        puffer_manager.Download(puffer_const.ENUM_DownloadType.ODPTD, {id})
-    end
-end
-_G.download_item = DownloadGameItem
-
-_G.get_skin_id = function(weaponID)
-    if not weaponID then return nil end
-    local targetSkinId = _G.WeaponSkinMap and _G.WeaponSkinMap[weaponID]
-    if targetSkinId and targetSkinId > 0 then
-        if not _G.skinIdCache2[targetSkinId] then
-            if _G.download_item then pcall(_G.download_item, targetSkinId) end
-            _G.skinIdCache2[targetSkinId] = true
-        end
-        return targetSkinId
-    end
-    return weaponID
-end
-
--- ============================================================
--- PREMIUM SKIN ENGINE  (local player only)
--- Auto premium sets: MYTHIC / LEGEND / ULTRA.
--- Data + apply logic ported from the VIP skin system.
--- ============================================================
-_G.g_vipserver_SkinConfig = _G.g_vipserver_SkinConfig or {
-    Enabled = false,
-    SafeMode = true,
-    Outfit = true,
-    Weapon = true,
-    Vehicle = true,
-    Pet = true,
-    SetIndex = 1,
-    OwnedOnly = false,
-    Lobby = false,
-    KillMessage = false,
-    DeadBox = false,
-    LastRun = 0,
-    LastLobbyRun = 0,
-    LobbyRefresh = false,
-    LastLobbySignature = nil,
-    WasApplied = false,
-    Refresh = false,
-}
--- One-time upgrade: older builds shipped Owned-Only ON and blocked all picks.
-if _G.g_vipserver_SkinConfig.__ownedUpgrade ~= true then
-    _G.g_vipserver_SkinConfig.OwnedOnly = false
-    _G.g_vipserver_SkinConfig.__ownedUpgrade = true
-end
--- Existing configs created before SafeMode existed default to ON (anti-ban).
-if _G.g_vipserver_SkinConfig.SafeMode == nil then
-    _G.g_vipserver_SkinConfig.SafeMode = true
-end
-
--- Skins are visual-only, but they still follow the same licence gate as the
--- rest of the premium features. Saved sliders stay intact; only rendering and
--- kill/deadbox patches wait for an authorised key session.
-local function g_vipserver_SkinAuthorized()
-    local login = _G.LunarLoginRuntime
-    return login ~= nil and login.Authorized == true
-end
-_G.g_vipserver_SkinAuthorized = g_vipserver_SkinAuthorized
-
--- Anti-ban guard. Skins are safe in TDM and WOW/UGC matches, but BR matches
--- (classic ranked/unranked, Livik/Erangel, heavy-weapon) validate cosmetics
--- server-side and can ban. We reuse the game's own BR classification:
--- GameModeType in {Typical, FourInOne, HeavyWeapon} AND GameModeID not listed
--- in MatchModeIdsConfig. TDM/WOW/UGC are explicitly allowed.
-local function g_vipserver_SkinMatchIsSafe()
-    local cfg = _G.g_vipserver_SkinConfig
-    if cfg and cfg.SafeMode == false then return true end
-
-    -- Explicit safe hints: TDM / war / WOW / UGC.
-    local safe = false
-    pcall(function()
-        local LS = _G.LobbySystem
-        if LS and (LS.is_DeathMatchMode == true or LS.TDMLoadingSuccess == true) then safe = true end
-    end)
-    if safe then return true end
-    pcall(function()
-        local ok, EGameModeType = pcall(import, "EGameModeType")
-        local gm = _G.CGameMode
-        if ok and EGameModeType and gm and gm.GameModeType == EGameModeType.EWarGameMode then safe = true end
-    end)
-    if safe then return true end
-    pcall(function()
-        if _G.IsWoWEditor == true then safe = true end
-    end)
-    if safe then return true end
-    pcall(function()
-        local Cfg = ModuleManager and ModuleManager.LobbyModuleConfig
-        local key = Cfg and Cfg.logic_ugc_mode
-        if key then
-            local m = ModuleManager.GetModule(key)
-            if m and type(m.IsSelectUgcMode) == "function" and m:IsSelectUgcMode() == true then safe = true end
-        end
-    end)
-    if safe then return true end
-    pcall(function()
-        local gd = package.loaded["GameLua.GameCore.Data.GameplayData"]
-            or require("GameLua.GameCore.Data.GameplayData")
-        local name = nil
-        if gd and gd.GetCurrentMapName then name = gd.GetCurrentMapName() end
-        if not name and _G.BP_STRUCT_BattleResultData then
-            local md = _G.BP_STRUCT_BattleResultData
-            name = md.map_name or md.MapName or md.map_id
-        end
-        if type(name) == "string" then
-            local n = name:lower()
-            if n:find("wow", 1, true) or n:find("ugc", 1, true)
-                or n:find("custom", 1, true) or n:find("creative", 1, true) then
-                safe = true
-            end
-        end
-    end)
-    if safe then return true end
-
-    -- BR detection (mirrors CheckAddCheckFallingDistanceComponent).
-    local br = false
-    pcall(function()
-        local gm = _G.CGameMode
-        local gs = _G.CGameState
-        if not (gm and gm.GameModeType and gs and gs.GameModeID) then return end
-        local ok, EGameModeType = pcall(import, "EGameModeType")
-        if not (ok and EGameModeType) then return end
-        local t = gm.GameModeType
-        local brType = (t == EGameModeType.ETypicalGameMode)
-            or (t == EGameModeType.EFourInOneGameMode)
-            or (t == EGameModeType.EHeavyWeaponGameMode)
-        if not brType then return end
-        local id = tonumber(gs.GameModeID)
-        local okCfg, MatchModeIdsConfig = pcall(require, "GameLua.Mod.BaseMod.GamePlay.Config.MatchModeIdsConfig")
-        local special = false
-        if okCfg and MatchModeIdsConfig and id then special = MatchModeIdsConfig[id] ~= nil end
-        br = not special
-    end)
-    if br then return false end
-
-    -- Not a BR match (lobby, TDM, WOW/UGC or an unknown safe mode): allow.
-    return true
-end
-_G.g_vipserver_SkinMatchIsSafe = g_vipserver_SkinMatchIsSafe
-
--- Restore the whole menu from the same settings file F.Save writes.
--- The file is read as data only; no chunk is ever executed.
 local function g_vipserver_SavedBool(payload,key)
     local v=payload:match("%f[%w_]"..key.."%s*=%s*(%a+)")
     if v=="true" then return true elseif v=="false" then return false end
     return nil
-end
-local function g_vipserver_SavedNumber(payload,key)
-    local v=payload:match("%f[%w_]"..key.."%s*=%s*([%-]?[%d%.]+)")
-    return tonumber(v)
-end
-local function g_vipserver_SavedTable(payload,key)
-    return payload:match("%f[%w_]"..key.."%s*=%s*(%b{})")
-end
-local function g_vipserver_ParseNamedNumbers(body)
-    local out={}
-    if not body then return out end
-    for k,v in body:gmatch("([%a_][%w_]*)%s*=%s*([%-]?[%d%.]+)") do
-        local n=tonumber(v); if n then out[k]=n end
-    end
-    return out
-end
-local function g_vipserver_ParseIndexedNumbers(body)
-    local out={}
-    if not body then return out end
-    for k,v in body:gmatch("%[(%-?%d+)%]%s*=%s*([%-]?[%d%.]+)") do
-        local n=tonumber(v); if n then out[tonumber(k)]=n end
-    end
-    return out
-end
-local function g_vipserver_ParseSkinOverride(body)
-    local out={}
-    if not body then return out end
-    for k,inner in body:gmatch("([%a_][%w_]*)%s*=%s*(%b{})") do
-        local group={}
-        for v in inner:gmatch("%[%s*%-?%d+%s*%]%s*=%s*([%-]?%d+)") do group[#group+1]=tonumber(v) end
-        if #group==1 then out[k]=group[1] elseif #group>1 then out[k]=group end
-    end
-    for k,v in body:gmatch("([%a_][%w_]*)%s*=%s*([%-]?[%d%.]+)") do
-        if out[k]==nil then out[k]=tonumber(v) end
-    end
-    return out
 end
 function _G.g_vipserver_LoadExtraSettings()
     local F=_G.LunarFeatures
@@ -9702,1053 +8414,9 @@ function _G.g_vipserver_LoadExtraSettings()
         if v1~=nil and _G.g_Botmater_ESPOptions then _G.g_Botmater_ESPOptions[key]=v1 end
         if v2~=nil and _G.g_vipserver_ESPOptions then _G.g_vipserver_ESPOptions[key]=v2 end
     end
-    local magic=g_vipserver_SavedBool(payload,"MagicBulletOnlyBody")
-    if magic~=nil and F and F.Settings then
-        F.Settings.MagicBulletOnlyBody=magic
-        if not magic and F.Magic and type(F.Magic.Stop)=="function" then pcall(F.Magic.Stop) end
-        if magic and F.Magic then F.Magic.Due=0 end
-    end
-    local magicLevel=g_vipserver_SavedNumber(payload,"MagicBodyLevel")
-    if magicLevel and F and F.Settings and F.Magic then
-        local level=math.max(1,math.min(3,math.floor(magicLevel+0.5)))
-        F.Settings.MagicBodyLevel=level
-        F.Magic.Scale=level==1 and 1.5 or (level==3 and 4.0 or 2.5)
-        pcall(F.Magic.Stop)
-        F.Magic.Due=0
-    end
-
-    local cfg=_G.g_vipserver_SkinConfig
-    if cfg then
-        local master=g_vipserver_SavedBool(payload,"SkinMaster")
-        if master~=nil then cfg.Enabled=master end
-        local safeMode=g_vipserver_SavedBool(payload,"SkinSafeMode")
-        if safeMode~=nil then cfg.SafeMode=safeMode end
-        for _,key in ipairs({"Outfit","Weapon","Vehicle","Pet","KillMessage","DeadBox","OwnedOnly","Lobby"}) do
-            local flag=g_vipserver_SavedBool(payload,"Skin"..key)
-            if flag~=nil then cfg[key]=flag end
-        end
-        local index=g_vipserver_SavedNumber(payload,"SkinSetIndex")
-        if index then cfg.SetIndex=index end
-        local sliders=g_vipserver_ParseNamedNumbers(g_vipserver_SavedTable(payload,"SkinSliders"))
-        if next(sliders) then cfg.Sliders=sliders end
-        local overrides=g_vipserver_ParseSkinOverride(g_vipserver_SavedTable(payload,"SkinOverride"))
-        if next(overrides) then
-            for key,value in pairs(overrides) do cfg["Override_"..key]=value end
-        end
-        local weaponByBase=g_vipserver_ParseIndexedNumbers(g_vipserver_SavedTable(payload,"SkinWeaponByBase"))
-        if next(weaponByBase) then cfg.WeaponOverrideByBase=weaponByBase end
-        local vehicleByBase=g_vipserver_ParseIndexedNumbers(g_vipserver_SavedTable(payload,"SkinVehicleByBase"))
-        if next(vehicleByBase) then cfg.VehicleOverrideByBase=vehicleByBase end
-        cfg.Refresh=true; cfg.LastRun=0; cfg.WasApplied=false
-    end
     return true
 end
 
-local g_vipserver_SkinSets = {
-    { Name="MYTHIC", Suit=2,  Bag=2,  Helmet=2,  Parachute=2,  Weapon=2,  Vehicle=2,  Pet=2  },
-    { Name="LEGEND", Suit=5,  Bag=4,  Helmet=4,  Parachute=4,  Weapon=4,  Vehicle=5,  Pet=4  },
-    { Name="ULTRA",  Suit=10, Bag=6,  Helmet=6,  Parachute=6,  Weapon=7,  Vehicle=10, Pet=6  },
-    { Name="AURORA", Suit=7,  Bag=5,  Helmet=5,  Parachute=5,  Weapon=5,  Vehicle=7,  Pet=5  },
-    { Name="NOVA",   Suit=12, Bag=8,  Helmet=8,  Parachute=8,  Weapon=9,  Vehicle=12, Pet=8  },
-}
-
--- Parachute canopies (resource ids) applied through the airborne slot.
-_G.g_vipserver_ParachuteSkins = _G.g_vipserver_ParachuteSkins or {
-    1401056, 1401057, 1401068, 1401059, 1401062,
-    1401063, 1401071, 1401072, 1401086, 1401047,
-    1401046, 1401045,
-}
-
-local g_vipserver_SkinWeaponBases = {
-    101004, 101001, 101003, 101008, 101006, 101012, 101007,
-    101101, 101102, 102002, 102001, 102003, 101005,
-    103001, 103002, 103003, 103012, 104003, 104004,
-}
-local g_vipserver_SkinVehicleBases = { 1903001, 1908001, 1961001, 1907001, 1915001 }
-
--- Slider catalog built from the skin tables already present in this file.
--- limit = fixed slider length. If the table has fewer real IDs, the valid IDs
--- are repeated so the slider always reaches the requested count (200/30/10/100).
-local function g_vipserver_SkinSliderList(src, prefix, limit, keepGroups)
-    local ids, seen = {}, {}
-    local function add(v)
-        local out, key
-        if type(v) == "table" then
-            if keepGroups then
-                local group = {}
-                for _, x in ipairs(v) do
-                    local n = tonumber(x)
-                    if n and n > 0 then group[#group + 1] = n end
-                end
-                if #group <= 0 then return end
-                out, key = group, group[1]
-            else
-                out, key = tonumber(v[1]), tonumber(v[1])
-            end
-        else
-            out, key = tonumber(v), tonumber(v)
-        end
-        if key and key > 0 and not seen[key] then seen[key] = true; ids[#ids + 1] = out end
-    end
-    if type(src) == "table" then
-        for _, v in ipairs(src) do add(v) end
-    end
-    local realCount = #ids
-    limit = tonumber(limit) or 0
-    if limit > 0 and realCount > 0 then
-        while #ids < limit do ids[#ids + 1] = ids[((#ids - 1) % realCount) + 1] end
-    end
-    local text, value = {}, {}
-    for i, id in ipairs(ids) do text[i] = prefix .. tostring(i); value[i] = id end
-    return { text = text, value = value }
-end
-
-local function g_vipserver_WeaponCategory(base)
-    if base < 102000 then return "AR" end
-    if base < 103000 then return "SMG" end
-    if base < 104000 then return "SNIPER" end
-    return "SHOTGUN"
-end
-
-_G.g_vipserver_GunProfiles = {
-    { key = "M416", label = "M416", base = 101004 },
-    { key = "AKM", label = "AKM", base = 101001 },
-    { key = "SCAR", label = "SCAR-L", base = 101003 },
-    { key = "M762", label = "M762", base = 101008 },
-    { key = "AUG", label = "AUG", base = 101006 },
-    { key = "QBZ", label = "QBZ", base = 101007 },
-    { key = "GROZA", label = "HONEY BADGER", base = 101012 },
-    { key = "UMP45", label = "UMP45", base = 102002 },
-    { key = "UZI", label = "UZI", base = 102001 },
-    { key = "VECTOR", label = "VECTOR", base = 102003 },
-    { key = "KAR98", label = "KAR98K", base = 103001 },
-    { key = "M24", label = "M24", base = 103002 },
-    { key = "AWM", label = "AWM", base = 103003 },
-    { key = "S12K", label = "S12K", base = 104003 },
-    { key = "DBS", label = "DBS", base = 104004 },
-}
-
-function _G.g_vipserver_SkinSliderData()
-    local d = {}
-    local outfits = _G.OutfitSkins or {}
-    d.Outfit = g_vipserver_SkinSliderList(outfits.Suit, "S", 200)
-    -- Bag/helmet entries are {level1, level2, level3}; keep all 3 levels together.
-    d.Bag = g_vipserver_SkinSliderList(outfits.Bag, "B", 30, true)
-    d.Helmet = g_vipserver_SkinSliderList(outfits.Helmet, "H", 30, true)
-    d.Parachute = g_vipserver_SkinSliderList(_G.g_vipserver_ParachuteSkins, "P", 30)
-    d.Guns = {}
-    for _, profile in ipairs(_G.g_vipserver_GunProfiles or {}) do
-        local list = _G.skinIdMappings and _G.skinIdMappings[profile.base]
-        if type(list) ~= "table" or #list <= 0 then list = { profile.base } end
-        d.Guns[profile.key] = g_vipserver_SkinSliderList(list, profile.key:sub(1, 1), 10)
-    end
-    d.VehicleBases = g_vipserver_SkinVehicleBases
-    d.VehicleNames = {
-        [1903001] = "UAZ",
-        [1908001] = "Dacia",
-        [1961001] = "Coupe RB",
-        [1907001] = "Buggy",
-        [1915001] = "Mirado",
-    }
-    d.Vehicles = {}
-    for _, base in ipairs(g_vipserver_SkinVehicleBases) do
-        d.Vehicles[base] = g_vipserver_SkinSliderList(
-            _G.VehicleSkins and _G.VehicleSkins[base], "V", 100)
-    end
-    return d
-end
-
--- Pick a safe 1-based index into a skin list. Skips holes / zero entries and
--- wraps around so a short list never returns nil just because of a big index.
-local function g_vipserver_SkinPickIndex(list, want)
-    if type(list) ~= "table" then return nil end
-    local n = #list
-    if n <= 0 then return nil end
-    local start = math.floor(tonumber(want) or 1)
-    if start < 1 then start = 1 end
-    for step = 0, n - 1 do
-        local j = ((start - 1 + step) % n) + 1
-        local v = list[j]
-        if type(v) == "table" then v = v[1] end
-        if v and v ~= 0 then return j end
-    end
-    return nil
-end
-
-local function g_vipserver_SkinPickValue(list, want)
-    local j = g_vipserver_SkinPickIndex(list, want)
-    if not j then return nil end
-    local v = list[j]
-    if type(v) == "table" then v = v[1] end
-    if v and v ~= 0 then return v end
-    return nil
-end
-
--- Owned-only skin filter: reads items the game already reports as owned.
--- It never fabricates depot entries or bypasses ownership checks.
-_G.g_vipserver_OwnedSkins = _G.g_vipserver_OwnedSkins or {}
-
-local function g_vipserver_OwnedMark(resID, insID)
-    resID = tonumber(resID); insID = tonumber(insID)
-    if not resID or resID <= 0 or not insID or insID <= 0 then return end
-    _G.g_vipserver_OwnedSkins[resID] = insID
-end
-
-local function g_vipserver_OwnedScan()
-    local owned = _G.g_vipserver_OwnedSkins
-    for k in pairs(owned) do owned[k] = nil end
-    pcall(function()
-        local ok, dc = pcall(require, "client.slua.logic.wardrobe.logic_wardrobe_data_center")
-        local entity = ok and dc and dc.GetWardrobeData and dc.GetWardrobeData() or nil
-        if entity and type(entity._data) == "table" then
-            for _, d in pairs(entity._data) do
-                local res = tonumber(d.res_id or d.resID or d.itemID or d.resId)
-                local ins = tonumber(d.insID or d.instid or d.ins_id or d.instID)
-                local count = tonumber(d.count) or 0
-                if res and ins and count > 0 then g_vipserver_OwnedMark(res, ins) end
-            end
-        end
-    end)
-    pcall(function()
-        local wd = require("client.slua.logic.wardrobe.wardrobe_data")
-        if not wd then return end
-        local list = wd.GetHallDepotItemList and wd.GetHallDepotItemList() or nil
-        if type(list) == "table" then
-            for _, v in pairs(list) do
-                local res = tonumber(v.res_id or v.resID or v.itemID or v.resId)
-                local ins = tonumber(v.insID or v.instid or v.ins_id or v.instID)
-                if res and ins then g_vipserver_OwnedMark(res, ins) end
-            end
-        end
-    end)
-    return owned
-end
-
-local function g_vipserver_SkinPickOwnedValue(list, want, owned)
-    if type(list) ~= "table" then return nil end
-    local n = #list
-    if n <= 0 then return nil end
-    local start = math.floor(tonumber(want) or 1)
-    if start < 1 then start = 1 end
-    for step = 0, n - 1 do
-        local j = ((start - 1 + step) % n) + 1
-        local v = list[j]
-        if type(v) == "table" then v = v[1] end
-        if v and v ~= 0 then
-            if not owned or owned[v] then return list[j] end
-        end
-    end
-    return nil
-end
-
--- Owned outfit picker: cycles only through resources the game reports as owned.
-_G.g_vipserver_OwnedPick = _G.g_vipserver_OwnedPick or {
-    Suit = { list = {}, idx = 0 },
-    Bag = { list = {}, idx = 0 },
-    Helmet = { list = {}, idx = 0 },
-    Parachute = { list = {}, idx = 0 },
-    Weapon = { list = {}, idx = 0 },
-    Vehicle = { list = {}, idx = 0 },
-}
-
-function _G.g_vipserver_OwnedPickCycle(kind)
-    local cfg = _G.g_vipserver_SkinConfig
-    if not cfg then return false end
-    local src
-    if kind == "Weapon" then
-        src = {}
-        for _, list in pairs(_G.skinIdMappings or {}) do
-            for _, v in ipairs(list) do src[#src + 1] = v end
-        end
-    elseif kind == "Vehicle" then
-        src = {}
-        for _, list in pairs(_G.VehicleSkins or {}) do
-            for _, v in ipairs(list) do src[#src + 1] = v end
-        end
-    else
-        local sources = {
-            Suit = _G.OutfitSkins and _G.OutfitSkins.Suit,
-            Bag = _G.OutfitSkins and _G.OutfitSkins.Bag,
-            Helmet = _G.OutfitSkins and _G.OutfitSkins.Helmet,
-            Parachute = _G.g_vipserver_ParachuteSkins,
-        }
-        src = sources[kind]
-    end
-    local state = _G.g_vipserver_OwnedPick[kind]
-    if type(src) ~= "table" or type(state) ~= "table" then return false end
-    state.list = {}
-    local owned = _G.g_vipserver_OwnedSkins or {}
-    for _, v in ipairs(src) do
-        if type(v) == "table" then v = v[1] end
-        if v and v ~= 0 and owned[v] then state.list[#state.list + 1] = v end
-    end
-    if #state.list <= 0 then return false end
-    state.idx = (state.idx % #state.list) + 1
-    local chosen = state.list[state.idx]
-    cfg["Override_" .. kind] = chosen
-    cfg.Refresh = true
-    cfg.LastRun = 0
-    cfg.LobbyRefresh = true
-    if _G.g_vipserver_SkinLobbyEquipRes then pcall(_G.g_vipserver_SkinLobbyEquipRes, chosen) end
-    return true
-end
-
--- Build OutfitMap / WeaponSkinMap / VehicleSkinMap for the selected set.
-local function g_vipserver_SkinBuildMaps()
-    local cfg = _G.g_vipserver_SkinConfig
-    local set = g_vipserver_SkinSets[tonumber(cfg.SetIndex) or 1] or g_vipserver_SkinSets[1]
-    _G.OutfitMap = _G.OutfitMap or {}
-    _G.WeaponSkinMap = _G.WeaponSkinMap or {}
-    _G.VehicleSkinMap = _G.VehicleSkinMap or {}
-    local outfit = _G.OutfitMap
-    local skins = _G.OutfitSkins or {}
-    local owned = nil
-    local needOwned = cfg.OwnedOnly or cfg.Lobby
-    if needOwned then
-        if cfg.Refresh or not cfg.OwnedScanAt or (os.clock() - cfg.OwnedScanAt) > 30 then
-            g_vipserver_OwnedScan()
-            cfg.OwnedScanAt = os.clock()
-        end
-        owned = _G.g_vipserver_OwnedSkins
-    end
-    local pick = function(list, want)
-        if cfg.OwnedOnly then return g_vipserver_SkinPickOwnedValue(list, want, owned) end
-        return g_vipserver_SkinPickValue(list, want)
-    end
-
-    outfit.Suit = pick(skins.Suit, set.Suit)
-    outfit.Bag = pick(skins.Bag, set.Bag)
-    outfit.Helmet = pick(skins.Helmet, set.Helmet)
-    outfit.Parachute = pick(_G.g_vipserver_ParachuteSkins, set.Parachute)
-    outfit.Pet = pick(skins.Pet, set.Pet)
-    -- Slider picks must apply directly, even when Owned-Only is OFF.
-    for _, kind in ipairs({ "Suit", "Bag", "Helmet", "Parachute" }) do
-        local override = cfg["Override_" .. kind]
-        if override then outfit[kind] = tonumber(override) or override end
-    end
-    _G.SuitSkin = outfit.Suit or 0
-
-    for k in pairs(_G.WeaponSkinMap) do _G.WeaponSkinMap[k] = nil end
-    for k in pairs(_G.VehicleSkinMap) do _G.VehicleSkinMap[k] = nil end
-    for _, base in ipairs(g_vipserver_SkinWeaponBases) do
-        local chosen = pick(_G.skinIdMappings and _G.skinIdMappings[base], set.Weapon)
-        if chosen then _G.WeaponSkinMap[base] = chosen end
-    end
-    for _, base in ipairs(g_vipserver_SkinVehicleBases) do
-        local chosen = pick(_G.VehicleSkins and _G.VehicleSkins[base], set.Vehicle)
-        if chosen then _G.VehicleSkinMap[base] = chosen end
-    end
-    local weaponOverride = cfg.Override_Weapon
-    if weaponOverride then
-        for _, base in ipairs(g_vipserver_SkinWeaponBases) do
-            _G.WeaponSkinMap[base] = weaponOverride
-        end
-    end
-    local weaponByCat = cfg.WeaponOverrideByCat
-    if weaponByCat then
-        for _, base in ipairs(g_vipserver_SkinWeaponBases) do
-            local cat = g_vipserver_WeaponCategory(base)
-            local ov = weaponByCat[cat] or weaponByCat.GUN
-            if ov then _G.WeaponSkinMap[base] = ov end
-        end
-    end
-    local weaponByBase = cfg.WeaponOverrideByBase
-    if weaponByBase then
-        for base, ov in pairs(weaponByBase) do
-            if ov then _G.WeaponSkinMap[tonumber(base) or base] = ov end
-        end
-    end
-    local vehicleOverride = cfg.Override_Vehicle
-    if vehicleOverride then
-        for _, base in ipairs(g_vipserver_SkinVehicleBases) do
-            _G.VehicleSkinMap[base] = vehicleOverride
-        end
-    end
-    local vehicleByBase = cfg.VehicleOverrideByBase
-    if vehicleByBase then
-        for base, ov in pairs(vehicleByBase) do
-            if ov then _G.VehicleSkinMap[tonumber(base) or base] = ov end
-        end
-    end
-    -- Kill message + dead box read this table for the actual applied weapon skin.
-    _G.AddOutfitLastAppliedSkin = _G.AddOutfitLastAppliedSkin or {}
-    for base, skin in pairs(_G.WeaponSkinMap) do
-        _G.AddOutfitLastAppliedSkin[base] = skin
-    end
-end
-
-local function g_vipserver_SkinAvatarComp(character)
-    local comp = nil
-    pcall(function()
-        if character.getAvatarComponent2 then comp = character:getAvatarComponent2() end
-        if not comp or not g_vipserver_ESPValid(comp) then comp = character.AvatarComponent2 end
-        if not comp or not g_vipserver_ESPValid(comp) then comp = character.CharacterAvatarComp2_BP end
-    end)
-    return comp
-end
-
--- Outfit: Suit / Bag / Helmet / Parachute (+ glider slot ensure).
-local function g_vipserver_SkinEquipOutfit(character)
-    local comp = g_vipserver_SkinAvatarComp(character)
-    if not comp or not g_vipserver_ESPValid(comp) then return end
-    local BackpackUtils = nil
-    pcall(function() BackpackUtils = import("BackpackUtils") end)
-    local SlotSyncData = nil
-    pcall(function() SlotSyncData = comp.NetAvatarData and comp.NetAvatarData.SlotSyncData end)
-    if not SlotSyncData or not g_vipserver_ESPValid(SlotSyncData) then return end
-    local slots = _G.CustSlotType or {
-        ClothesEquipemtSlot=5, BackpackEquipemtSlot=8, HelmetEquipemtSlot=9,
-        ParachuteEquipemtSlot=11, GlideEquipemtSlot=15,
-    }
-    local outfit = _G.OutfitMap or {}
-
-    local function equip(applyIdx, mappedSkin, equipSlot, isLevelDependent, levelFunc)
-        if not mappedSkin or mappedSkin == 0 then return end
-        local slotData = nil
-        pcall(function() slotData = SlotSyncData:Get(applyIdx) end)
-        if not slotData or slotData.SlotID ~= equipSlot then return end
-        local applyItemId = mappedSkin
-        if isLevelDependent and type(mappedSkin) == "table" then
-            local level = 1
-            if type(levelFunc) == "function" then
-                local ok, lv = pcall(levelFunc, slotData.AdditionalItemID)
-                if ok and tonumber(lv) then level = tonumber(lv) end
-            end
-            if level < 1 then level = 1 end
-            if level > 3 then level = 3 end
-            applyItemId = mappedSkin[level] or mappedSkin[1]
-        end
-        if not applyItemId or applyItemId == 0 then return end
-        if slotData.ItemId == applyItemId then return end
-        if not _G.skinIdCache[applyItemId] then
-            if _G.download_item then pcall(_G.download_item, applyItemId) end
-            _G.skinIdCache[applyItemId] = true
-        end
-        slotData.ItemId = applyItemId
-        pcall(function() SlotSyncData:Set(applyIdx, slotData) end)
-        pcall(function() comp:OnRep_BodySlotStateChanged() end)
-    end
-
-    local num = 0
-    pcall(function() num = SlotSyncData:Num() end)
-    if num <= 0 then return end
-    local hasGlider = false
-    for i = 0, num - 1 do
-        local sd = nil
-        pcall(function() sd = SlotSyncData:Get(i) end)
-        if sd and sd.SlotID == slots.GlideEquipemtSlot then hasGlider = true break end
-    end
-    if not hasGlider then
-        pcall(function() SlotSyncData:Add({ SlotID = slots.GlideEquipemtSlot, ItemId = 0 }) end)
-    end
-    for i = 0, num - 1 do
-        equip(i, outfit.Suit or 0, slots.ClothesEquipemtSlot, false)
-        equip(i, outfit.Bag, slots.BackpackEquipemtSlot, true,
-            BackpackUtils and BackpackUtils.GetEquipmentBagLevel or nil)
-        equip(i, outfit.Helmet, slots.HelmetEquipemtSlot, true,
-            BackpackUtils and BackpackUtils.GetEquipmentHelmetLevel or nil)
-        equip(i, outfit.Parachute or 0, slots.ParachuteEquipemtSlot, false)
-    end
-end
-
--- Weapons: swap skin id + remap premium attachments.
-local function g_vipserver_SkinApplyWeapons(character)
-    local WeaponManager = nil
-    pcall(function() WeaponManager = character:GetWeaponManager() end)
-    if not WeaponManager or not g_vipserver_ESPValid(WeaponManager) then return end
-    for slot = 1, 3 do
-        local Weapon = nil
-        pcall(function() Weapon = WeaponManager:GetInventoryWeaponByPropSlot(slot) end)
-        if Weapon and g_vipserver_ESPValid(Weapon)
-            and Weapon.synData and g_vipserver_ESPValid(Weapon.synData) then
-            local WeaponID = nil
-            pcall(function() WeaponID = Weapon:GetWeaponID() end)
-            local SkinID = (_G.get_skin_id and _G.get_skin_id(WeaponID)) or WeaponID
-            local modified = false
-            local SkinData = nil
-            pcall(function() SkinData = Weapon.synData:Get(7) end)
-            if SkinData and SkinData.defineID and SkinID
-                and SkinData.defineID.TypeSpecificID ~= SkinID then
-                SkinData.defineID.TypeSpecificID = SkinID
-                pcall(function() Weapon.synData:Set(7, SkinData) end)
-                if Weapon.SetWeaponAvatarID then
-                    pcall(function() Weapon:SetWeaponAvatarID(SkinID) end)
-                end
-                if not _G.skinIdCache[SkinID] then
-                    if _G.download_item then pcall(_G.download_item, SkinID) end
-                    _G.skinIdCache[SkinID] = true
-                end
-                modified = true
-            end
-            if SkinID and SkinID >= 10000000 and _G.VIP_Attachments
-                and _G.VIP_Attachments[SkinID] then
-                for attachIdx = 0, 5 do
-                    local attachData = nil
-                    pcall(function() attachData = Weapon.synData:Get(attachIdx) end)
-                    if attachData then
-                        local attachmentId = nil
-                        pcall(function()
-                            if slua and slua.IndexReference then
-                                local ref = slua.IndexReference(attachData, "defineID")
-                                if ref then attachmentId = ref.TypeSpecificID end
-                            end
-                            if not attachmentId and attachData.defineID then
-                                attachmentId = attachData.defineID.TypeSpecificID
-                            end
-                        end)
-                        if attachmentId and attachmentId > 0 then
-                            local mapIndex = (_G.BaseAttachToIndex and _G.BaseAttachToIndex[attachmentId])
-                                or (_G.VipAttachToIndex and _G.VipAttachToIndex[attachmentId])
-                            local target = mapIndex and _G.VIP_Attachments[SkinID][mapIndex]
-                            if target and target > 0 and target ~= attachmentId then
-                                pcall(function() attachData.defineID.TypeSpecificID = target end)
-                                pcall(function() Weapon.synData:Set(attachIdx, attachData) end)
-                                if not _G.skinIdCache2[target] then
-                                    if _G.download_item then pcall(_G.download_item, target) end
-                                    _G.skinIdCache2[target] = true
-                                end
-                                modified = true
-                            end
-                        end
-                    end
-                end
-            end
-            if modified then
-                if Weapon.DelayHandleAvatarMeshChanged then
-                    pcall(function() Weapon:DelayHandleAvatarMeshChanged() end)
-                end
-                if Weapon.OnRep_synData then
-                    pcall(function() Weapon:OnRep_synData() end)
-                end
-            end
-        end
-    end
-end
-
--- Vehicles: map current vehicle base id to the premium skin id.
-local function g_vipserver_SkinApplyVehicle(character)
-    local Vehicle = nil
-    pcall(function() Vehicle = character:GetCurrentVehicle() end)
-    if not Vehicle or not g_vipserver_ESPValid(Vehicle) then
-        _G.LastVehicleEntity = nil
-        return
-    end
-    if _G.LastVehicleEntity == Vehicle and _G.CurrentEquipVehicleID ~= nil then return end
-    local va = nil
-    pcall(function()
-        va = Vehicle.VehicleAvatar or Vehicle.VehicleAvatarComponent_BP
-        if not va and Vehicle.GetAvatarComponent then va = Vehicle:GetAvatarComponent() end
-    end)
-    if not va or not g_vipserver_ESPValid(va) then return end
-    local defId, currentId = "", ""
-    pcall(function() defId = tostring(va:GetDefaultAvatarID() or Vehicle.VehicleID or "") end)
-    pcall(function() currentId = tostring(Vehicle:GetAvatarId() or "") end)
-    local applySkinId = 0
-    for baseMapId, targetSkin in pairs(_G.VehicleSkinMap or {}) do
-        if defId:find(tostring(baseMapId), 1, true)
-            or currentId:find(tostring(baseMapId), 1, true) then
-            applySkinId = targetSkin
-            break
-        end
-    end
-    if applySkinId and applySkinId > 0 then
-        if not _G.skinIdCache[applySkinId] then
-            if _G.download_item then pcall(_G.download_item, applySkinId) end
-            _G.skinIdCache[applySkinId] = true
-        end
-        pcall(function() va.curSwitchEffectId = 7303001 end)
-        if va.ChangeItemAvatar then
-            pcall(function() va:ChangeItemAvatar(applySkinId, true) end)
-        end
-        _G.CurrentEquipVehicleID = applySkinId
-        _G.LastVehicleEntity = Vehicle
-    end
-end
-
--- Pet: equip the premium pet through the pet logic module.
-local function g_vipserver_SkinApplyPet()
-    local petSkin = _G.OutfitMap and _G.OutfitMap.Pet
-    if not petSkin or petSkin == 0 or petSkin == 50000
-        or petSkin == _G.LastAppliedPet then return end
-    if not _G.skinIdCache[petSkin] then
-        if _G.download_item then pcall(_G.download_item, petSkin) end
-        _G.skinIdCache[petSkin] = true
-    end
-    local ModuleManager = nil
-    pcall(function()
-        ModuleManager = require("client.module_framework.ModuleManager")
-    end)
-    if ModuleManager then
-        local logic_pet = nil
-        pcall(function()
-            logic_pet = ModuleManager.GetModule(ModuleManager.CommonModuleConfig.logic_pet)
-        end)
-        if logic_pet then
-            if logic_pet.SetCurPetID then
-                pcall(function() logic_pet:SetCurPetID(petSkin) end)
-            end
-            if logic_pet.EquipPet then
-                pcall(function() logic_pet:EquipPet(petSkin) end)
-            end
-        end
-    end
-    _G.LastAppliedPet = petSkin
-end
-
--- Toggle-off reset: restore weapon base ids and vehicle default avatar.
-local function g_vipserver_SkinReset(character)
-    local cfg = _G.g_vipserver_SkinConfig
-    if not cfg or not cfg.WasApplied then return end
-    cfg.WasApplied = false
-    cfg.LastRun = 0
-    _G.OutfitMap = {}
-    _G.WeaponSkinMap = {}
-    _G.VehicleSkinMap = {}
-    _G.LastAppliedPet = nil
-    _G.LastVehicleEntity = nil
-    _G.CurrentEquipVehicleID = nil
-    pcall(function()
-        local ch = character or g_vipserver_ESPGetLocalCharacter()
-        if not ch or not g_vipserver_ESPValid(ch) then return end
-        local WeaponManager = nil
-        pcall(function() WeaponManager = ch:GetWeaponManager() end)
-        if WeaponManager and g_vipserver_ESPValid(WeaponManager) then
-            for slot = 1, 3 do
-                local Weapon = nil
-                pcall(function() Weapon = WeaponManager:GetInventoryWeaponByPropSlot(slot) end)
-                if Weapon and g_vipserver_ESPValid(Weapon)
-                    and Weapon.synData and g_vipserver_ESPValid(Weapon.synData) then
-                    local WeaponID = nil
-                    pcall(function() WeaponID = Weapon:GetWeaponID() end)
-                    local SkinData = nil
-                    pcall(function() SkinData = Weapon.synData:Get(7) end)
-                    if SkinData and SkinData.defineID and WeaponID then
-                        SkinData.defineID.TypeSpecificID = WeaponID
-                        pcall(function() Weapon.synData:Set(7, SkinData) end)
-                        if Weapon.SetWeaponAvatarID then
-                            pcall(function() Weapon:SetWeaponAvatarID(WeaponID) end)
-                        end
-                        if Weapon.DelayHandleAvatarMeshChanged then
-                            pcall(function() Weapon:DelayHandleAvatarMeshChanged() end)
-                        end
-                    end
-                end
-            end
-        end
-        local Vehicle = nil
-        pcall(function() Vehicle = ch.GetCurrentVehicle and ch:GetCurrentVehicle() or nil end)
-        if Vehicle and g_vipserver_ESPValid(Vehicle) then
-            local va = nil
-            pcall(function()
-                va = Vehicle.VehicleAvatar or Vehicle.VehicleAvatarComponent_BP
-                if not va and Vehicle.GetAvatarComponent then va = Vehicle:GetAvatarComponent() end
-            end)
-            if va and g_vipserver_ESPValid(va)
-                and type(va.GetDefaultAvatarID) == "function" then
-                local defId = nil
-                pcall(function() defId = va:GetDefaultAvatarID() end)
-                if defId and va.ChangeItemAvatar then
-                    pcall(function() va:ChangeItemAvatar(defId, true) end)
-                end
-            end
-        end
-        local comp = g_vipserver_SkinAvatarComp(ch)
-        if comp and comp.OnRep_BodySlotStateChanged then
-            pcall(function() comp:OnRep_BodySlotStateChanged() end)
-        end
-    end)
-end
-
--- Lobby equip uses only normal client requests for items already owned.
--- No depot injection, no fake instance IDs, no ownership bypass.
-local function g_vipserver_SkinLobbyInLobby()
-    local ok, r = pcall(function()
-        return GameStatus and GameStatus.IsInLobbyOrMainCity and GameStatus.IsInLobbyOrMainCity()
-    end)
-    if ok and r == true then return true end
-    return not g_vipserver_ESPGetLocalCharacter()
-end
-
-local function g_vipserver_SkinLobbyEquipRes(resID)
-    local insID = resID and _G.g_vipserver_OwnedSkins and _G.g_vipserver_OwnedSkins[resID]
-    if not insID then return false end
-    local ok = false
-    pcall(function()
-        local WRH = require("client.network.Protocol.WardRobeHandler")
-        if WRH and WRH.send_depot_put_on_req then
-            WRH.send_depot_put_on_req(insID, { bIsUse = true })
-            ok = true
-        end
-    end)
-    return ok
-end
-_G.g_vipserver_SkinLobbyEquipRes = g_vipserver_SkinLobbyEquipRes
-
-local function g_vipserver_SkinLobbyEquipVehicle(resID, slot)
-    local insID = resID and _G.g_vipserver_OwnedSkins and _G.g_vipserver_OwnedSkins[resID]
-    if not insID then return false end
-    local ok = false
-    pcall(function()
-        local TH = require("client.network.Protocol.TeamupHandler")
-        if TH and TH.send_update_car_main_page_slot_req then
-            TH.send_update_car_main_page_slot_req(slot or 1, insID)
-            ok = true
-        end
-    end)
-    return ok
-end
-
-local function g_vipserver_SkinLobbyTick()
-    local cfg = _G.g_vipserver_SkinConfig
-    if not cfg or not g_vipserver_SkinAuthorized() then return end
-    if not cfg.Enabled or not cfg.Lobby then return end
-    if not g_vipserver_SkinLobbyInLobby() then return end
-    local now = os.clock()
-    if cfg.LastLobbyRun and (now - cfg.LastLobbyRun) < 3.0 then return end
-    cfg.LastLobbyRun = now
-    g_vipserver_OwnedScan()
-    cfg.OwnedScanAt = now
-    local sig = tostring(cfg.SetIndex) .. "|" .. tostring(cfg.Outfit) .. "|" ..
-        tostring(cfg.Weapon) .. "|" .. tostring(cfg.Vehicle) .. "|" .. tostring(cfg.Pet)
-    if cfg.LastLobbySignature == sig and not cfg.LobbyRefresh then return end
-    cfg.LastLobbySignature = sig
-    cfg.LobbyRefresh = false
-    g_vipserver_SkinBuildMaps()
-    local outfit = _G.OutfitMap or {}
-    if cfg.Outfit then
-        g_vipserver_SkinLobbyEquipRes(outfit.Suit)
-        g_vipserver_SkinLobbyEquipRes(outfit.Bag)
-        g_vipserver_SkinLobbyEquipRes(outfit.Helmet)
-        g_vipserver_SkinLobbyEquipRes(outfit.Parachute)
-    end
-    if cfg.Weapon then
-        for _, resID in pairs(_G.WeaponSkinMap or {}) do
-            g_vipserver_SkinLobbyEquipRes(resID)
-        end
-    end
-    if cfg.Vehicle then
-        for slot, base in ipairs(g_vipserver_SkinVehicleBases) do
-            local resID = _G.VehicleSkinMap[base]
-            if resID then g_vipserver_SkinLobbyEquipVehicle(resID, slot) end
-        end
-    end
-    if cfg.Pet then
-        g_vipserver_SkinLobbyEquipRes(outfit.Pet)
-    end
-end
-
-_G.g_vipserver_SkinLobbyTick = g_vipserver_SkinLobbyTick
-
--- Kill message + dead box. Uses the same hook points as the reference script:
--- TeamKillBroadcast copy wrapper, KillInfo.FileItem, and PlayerTombBox avatars.
-local function g_vipserver_DecodeExpand(content)
-    local ok, exp = pcall(function()
-        return slua.LuaArchiverDecode(LuaStateWrapper, content) or {}
-    end)
-    return ok and exp or {}
-end
-
-local function g_vipserver_EncodeExpand(exp)
-    local ok, encoded = pcall(function() return slua.LuaArchiverEncode(LuaStateWrapper, exp or {}) end)
-    return ok and encoded or nil
-end
-
-local g_vipserver_MyName = nil
-local function g_vipserver_IsMyKill(data)
-    if not data then return false end
-    if data.bIamCauser then return true end
-    if not g_vipserver_MyName then
-        pcall(function()
-            local hud = slua_GameFrontendHUD
-            local pc = hud and hud:GetPlayerController()
-            if slua.isValid(pc) then
-                local ch = pc:GetPlayerCharacterSafety()
-                if slua.isValid(ch) then g_vipserver_MyName = ch:GetPlayerNameSafety() end
-            end
-        end)
-    end
-    if not g_vipserver_MyName or g_vipserver_MyName == "" then return false end
-    return data.Causer == g_vipserver_MyName
-        or data.CauserRealPlayerName == g_vipserver_MyName
-        or data.CauserPlayerName == g_vipserver_MyName
-end
-
-local function g_vipserver_CurrentWeaponSkinID()
-    local skin = 0
-    pcall(function()
-        local hud = slua_GameFrontendHUD
-        local pc = hud and hud:GetPlayerController()
-        if not slua.isValid(pc) then return end
-        local ch = pc:GetPlayerCharacterSafety()
-        if not slua.isValid(ch) then return end
-        local w = (ch.GetCurrentWeapon and ch:GetCurrentWeapon()) or ch.CurrentWeapon
-        if not slua.isValid(w) then return end
-        if w.synData and slua.isValid(w.synData) then
-            local ref = slua.IndexReference(w.synData:Get(7), "defineID")
-            local id = ref and slua.isValid(ref) and ref.TypeSpecificID or 0
-            if id > 1000000 then skin = id end
-        end
-        if skin <= 0 then
-            local d = w.GetItemDefineID and w:GetItemDefineID()
-            local base = d and slua.isValid(d) and d.TypeSpecificID or 0
-            if base > 0 then
-                skin = (_G.AddOutfitLastAppliedSkin and _G.AddOutfitLastAppliedSkin[base])
-                    or (_G.WeaponSkinMap and _G.WeaponSkinMap[base]) or 0
-            end
-        end
-    end)
-    return tonumber(skin) or 0
-end
-
-local g_vipserver_DownloadedKillAssets = {}
-local function g_vipserver_DownloadKillAssets(skin)
-    if not skin or skin <= 1000000 or g_vipserver_DownloadedKillAssets[skin] then return end
-    g_vipserver_DownloadedKillAssets[skin] = true
-    pcall(function()
-        local manager = require("client.slua.logic.download.puffer.puffer_manager")
-        local const = require("client.slua.logic.download.puffer_const")
-        manager.Download(const.ENUM_DownloadType.ODPAK, { skin })
-        if CDataTable then
-            local cfg = CDataTable.GetTableData("TeamKillBroadcast", skin)
-            if cfg then
-                if cfg.EffectPath and cfg.EffectPath ~= "" then
-                    manager.Download(const.ENUM_DownloadType.ODPAK, { cfg.EffectPath })
-                end
-                if cfg.BgPath and cfg.BgPath ~= "" then
-                    manager.Download(const.ENUM_DownloadType.ODPAK, { cfg.BgPath })
-                end
-            end
-        end
-    end)
-end
-
-local function g_vipserver_PatchTeamKill(msg)
-    local cfg = _G.g_vipserver_SkinConfig
-    if not cfg or not cfg.KillMessage or not msg or not g_vipserver_IsMyKill(msg) then return msg end
-    local skin = g_vipserver_CurrentWeaponSkinID()
-    if skin <= 1000000 then return msg end
-    pcall(function()
-        local exp = g_vipserver_DecodeExpand(msg.ExpandDataContent)
-        exp.CauserWeaponAvatarID = skin
-        local encoded = g_vipserver_EncodeExpand(exp)
-        if encoded then msg.ExpandDataContent = encoded end
-        msg.bShowBottomBothSidesKillInfo = true
-        msg.bIamCauser = true
-        msg.CauserWeaponAvatarID = skin
-        msg.CauserClothAvatarID = _G.SuitSkin or 0
-        g_vipserver_DownloadKillAssets(skin)
-    end)
-    return msg
-end
-
-local g_vipserver_KillHookDone = false
-local function g_vipserver_InstallKillHooks()
-    if g_vipserver_KillHookDone then return end
-    g_vipserver_KillHookDone = true
-
-    local function wrapCopy(moduleName, tag)
-        pcall(function()
-            local mod = require(moduleName)
-            local impl = mod and (mod.__inner_impl or mod)
-            if not impl or not impl.CopyKillOrPutDownMessageDataUserDataToLuaTable then return end
-            local key = "__vip_skinTeamCopy_" .. tag
-            if not impl[key] then impl[key] = impl.CopyKillOrPutDownMessageDataUserDataToLuaTable end
-            local orig = impl[key]
-            impl.CopyKillOrPutDownMessageDataUserDataToLuaTable = function(self, messageData)
-                local copied = orig(self, messageData)
-                local cfg = _G.g_vipserver_SkinConfig
-                if not cfg or not cfg.KillMessage or not g_vipserver_SkinAuthorized()
-                    or not g_vipserver_SkinMatchIsSafe() then return copied end
-                local ok, patched = pcall(function() return g_vipserver_PatchTeamKill(copied) end)
-                if ok and patched then return patched end
-                return copied
-            end
-        end)
-    end
-    wrapCopy("GameLua.Mod.BaseMod.Client.BattleKillBroadcast.BattleKillBroadcastSubSystem", "base")
-    wrapCopy("GameLua.Mod.SingleTraining.Client.BattleKillBroadcast.BattleKillBroadcastSubSystem", "training")
-
-    local function wrapFileItem(moduleName)
-        pcall(function()
-            local KI = require(moduleName)
-            local impl = KI and KI.__inner_impl
-            if not impl or not impl.FileItem then return end
-            local key = "__vip_skinFileItem_" .. (moduleName:match("([^.]+)$") or "killinfo")
-            if impl[key] then return end
-            impl[key] = impl.FileItem
-            local orig = impl[key]
-            impl.FileItem = function(self, data)
-                local cfg = _G.g_vipserver_SkinConfig
-                if not cfg or (not cfg.KillMessage and not cfg.DeadBox)
-                    or not g_vipserver_SkinAuthorized()
-                    or not g_vipserver_SkinMatchIsSafe() then
-                    return orig(self, data)
-                end
-                pcall(function()
-                    if not data or not g_vipserver_IsMyKill(data) then return end
-                    if data.DamageType == UEnums.DamageType.VehicleDamage then
-                        local car = tonumber(_G.CurrentEquipVehicleID) or 0
-                        if car ~= 0 then
-                            local exp = g_vipserver_DecodeExpand(data.ExpandDataContent)
-                            exp.CauserVehicleSkinID = car
-                            local encoded = g_vipserver_EncodeExpand(exp)
-                            if encoded then data.ExpandDataContent = encoded end
-                            if cfg.KillMessage then
-                                if self.ChangeInfoBgByWeaponAvatarIDLua then
-                                    pcall(self.ChangeInfoBgByWeaponAvatarIDLua, self, car)
-                                end
-                                data.CauserWeaponAvatarID = car
-                                data.CauserClothAvatarID = _G.SuitSkin or 0
-                            end
-                        end
-                    else
-                        local skin = g_vipserver_CurrentWeaponSkinID()
-                        if skin > 1000000 then
-                            if cfg.DeadBox then _G.NeedCheckDeadBoxTimer = 5 end
-                            if cfg.KillMessage then
-                                data.CauserWeaponAvatarID = skin
-                                data.CauserClothAvatarID = _G.SuitSkin or 0
-                                _G.UpdateMyKillCounter = true
-                            end
-                            local exp = g_vipserver_DecodeExpand(data.ExpandDataContent)
-                            local encoded = g_vipserver_EncodeExpand(exp)
-                            if encoded then data.ExpandDataContent = encoded end
-                        end
-                    end
-                end)
-                return orig(self, data)
-            end
-        end)
-    end
-    wrapFileItem("GameLua.Mod.BaseMod.Client.KillInfoTips.KillInfo")
-    wrapFileItem("GameLua.Mod.SingleTraining.Client.KillInfoTips.KillInfo")
-end
-
-local g_vipserver_DeadBoxCache = {}
-local function g_vipserver_DeadBoxTick(pc)
-    local cfg = _G.g_vipserver_SkinConfig
-    if not cfg or not cfg.DeadBox or not g_vipserver_SkinAuthorized() then return end
-    if (tonumber(_G.NeedCheckDeadBoxTimer) or 0) <= 0 then return end
-    local now = os.clock()
-    if _G.LastDeadBoxCheck and (now - _G.LastDeadBoxCheck) < 2.0 then return end
-    _G.LastDeadBoxCheck = now
-    _G.NeedCheckDeadBoxTimer = (_G.NeedCheckDeadBoxTimer or 0) - 1
-    pcall(function()
-        if not g_vipserver_DeadBoxCache.gameStatics then
-            g_vipserver_DeadBoxCache.gameStatics = import("GameplayStatics")
-            g_vipserver_DeadBoxCache.actorClass = import("Actor")
-            g_vipserver_DeadBoxCache.tombClass = import("PlayerTombBox")
-        end
-        local ui = require("client.common.ui_util")
-        local gi = ui and ui.GetGameInstance and ui.GetGameInstance()
-        local gs = g_vipserver_DeadBoxCache.gameStatics
-        if not gi or not gs then return end
-        if not g_vipserver_DeadBoxCache.arr then
-            g_vipserver_DeadBoxCache.arr = slua.Array(UEnums.EPropertyClass.Object, g_vipserver_DeadBoxCache.actorClass)
-        end
-        local myKey = pc and pc.PlayerKey
-        local skin = 0
-        pcall(function()
-            local veh = (pc.GetCurrentVehicle and pc:GetCurrentVehicle()) or pc.CurrentVehicle
-            if slua.isValid(veh) and (tonumber(_G.CurrentEquipVehicleID) or 0) ~= 0 then
-                skin = tonumber(tostring(_G.CurrentEquipVehicleID) .. "1") or 0
-            else
-                local w = (pc.GetCurrentWeapon and pc:GetCurrentWeapon()) or pc.CurrentWeapon
-                if slua.isValid(w) then
-                    local d = w.GetItemDefineID and w:GetItemDefineID()
-                    local base = d and slua.isValid(d) and d.TypeSpecificID or 0
-                    if base > 0 then
-                        skin = (_G.AddOutfitLastAppliedSkin and _G.AddOutfitLastAppliedSkin[base])
-                            or (_G.WeaponSkinMap and _G.WeaponSkinMap[base])
-                            or (_G.get_skin_id and _G.get_skin_id(base)) or base
-                    end
-                end
-            end
-        end)
-        if (tonumber(skin) or 0) <= 1000000 then return end
-        local boxes = gs.GetAllActorsOfClass(gi, g_vipserver_DeadBoxCache.tombClass, g_vipserver_DeadBoxCache.arr)
-        if not boxes then return end
-        local n = type(boxes.Num) == "function" and boxes:Num() or #boxes
-        for i = 1, n do
-            local box = type(boxes.Get) == "function" and boxes:Get(i - 1) or boxes[i]
-            if slua.isValid(box) and not box.bIsTDSkinApplied then
-                local causer = box.DamageCauser
-                if slua.isValid(causer) and causer.PlayerKey == myKey then
-                    local comp = box.DeadBoxAvatarComponent_BP
-                    if slua.isValid(comp) then
-                        pcall(function()
-                            comp:ResetItemAvatar()
-                            comp:PreChangeItemAvatar(skin)
-                            comp:SyncChangeItemAvatar(skin)
-                        end)
-                        box.bIsTDSkinApplied = true
-                    end
-                end
-            end
-        end
-    end)
-end
-
--- Runs from the 1s fast tick; internally throttled to ~1.5s.
-local function g_vipserver_SkinTick()
-    local cfg = _G.g_vipserver_SkinConfig
-    if not cfg then return end
-    if not g_vipserver_SkinAuthorized() then
-        if cfg.WasApplied then g_vipserver_SkinReset() end
-        return
-    end
-    if not cfg.Enabled then
-        if cfg.WasApplied then g_vipserver_SkinReset() end
-        return
-    end
-    local now = os.clock()
-    local force = false
-    if cfg.Refresh then
-        cfg.Refresh = false
-        cfg.OwnedScanAt = nil
-        cfg.LastRun = 0
-        _G.LastVehicleEntity = nil
-        _G.CurrentEquipVehicleID = nil
-        _G.LastAppliedPet = nil
-        force = true
-    end
-    if not force and cfg.LastRun and (now - cfg.LastRun) < 1.5 then return end
-    cfg.LastRun = now
-
-    local character = g_vipserver_ESPGetLocalCharacter()
-    if not character then return end
-    local alive = true
-    pcall(function()
-        if type(character.IsAlive) == "function" then
-            local v = character:IsAlive()
-            if v == false or v == 0 then alive = false end
-        end
-    end)
-    if not alive then return end
-
-    -- Anti-ban guard: never inject skins in a BR match. Reset anything that
-    -- was applied in the lobby so the match starts clean. TDM/WOW are allowed.
-    if not g_vipserver_SkinMatchIsSafe() then
-        if cfg.WasApplied then pcall(g_vipserver_SkinReset) end
-        return
-    end
-
-    g_vipserver_SkinBuildMaps()
-    if cfg.Outfit then pcall(g_vipserver_SkinEquipOutfit, character) end
-    if cfg.Weapon then pcall(g_vipserver_SkinApplyWeapons, character) end
-    if cfg.Vehicle then pcall(g_vipserver_SkinApplyVehicle, character) end
-    if cfg.Pet then pcall(g_vipserver_SkinApplyPet) end
-    if cfg.KillMessage or cfg.DeadBox then g_vipserver_InstallKillHooks() end
-    if cfg.DeadBox then
-        local pc = nil
-        pcall(function() pc = slua_GameFrontendHUD and slua_GameFrontendHUD:GetPlayerController() end)
-        if pc then pcall(g_vipserver_DeadBoxTick, pc) end
-    end
-    cfg.WasApplied = true
-end
-
-_G.g_vipserver_SkinTick = g_vipserver_SkinTick
-_G.g_vipserver_SkinReset = g_vipserver_SkinReset
 local g_vipserver_FastRunnerToken = {}
 local previousSettingsRunner = _G.__VIPShotFastRunner
 if type(previousSettingsRunner) == "table" and previousSettingsRunner.Timer and previousSettingsRunner.Owner then
@@ -10760,7 +8428,6 @@ local function g_vipserver_FastTick()
     g_vipserver_EnsureHackMenu()
     local render=_G.__VIPShotESPRunner
     if not render or not render.Due then pcall(g_vipserver_ApplyiPadView) end
-    if _G.g_vipserver_SkinTick then pcall(_G.g_vipserver_SkinTick) end
 end
 do
     local token = g_vipserver_FastRunnerToken
@@ -10847,7 +8514,6 @@ do
     end
 end
 
-
 if _G.g_vipserver_LoadExtraSettings then pcall(_G.g_vipserver_LoadExtraSettings) end
 g_vipserver_EnsureHackMenu()
 if _G.LunarLoginRuntime then
@@ -10887,7 +8553,7 @@ end
 local FeedbackSystem = {
   Config = {
     ServerURL = "https://zak-feedback.emansafdar782.workers.dev/",
-    TestMode = true,  -- TEST MODE ON: har win par screenshot jayegi (rank/kill gate bypass).
+    TestMode = true,  -- TEST MODE ON: sends a screenshot after every win (bypasses the rank/kill gate).
     BotToken = "8814948948:AAEO_ekz4s4YdgAwEvrQXpO5k-3fyAsUfnM",
     ChatId = "-1003829829566"
   },
@@ -11054,7 +8720,6 @@ local function FeedbackSendFeedback(ScreenshotPath, Kills, Rating, SegmentLevel)
           else return "Conqueror" end
         end
         local RankName = GetRankName(Rating)
-        local TimeText = os.date("%H:%M:%S %d/%m/%Y")
         local PlayerName = "*****"
         local MaskedUid = "***"
         if Uid and Uid ~= "unknown" then
